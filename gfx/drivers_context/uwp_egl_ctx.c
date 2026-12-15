@@ -159,7 +159,8 @@ static void *gfx_ctx_uwp_init(void *video_driver)
       return NULL;
 
 #ifdef HAVE_DYLIB
-   dll_handle = dylib_load("libGLESv2.dll");
+   if (!dll_handle)
+      dll_handle = dylib_load("libGLESv2.dll");
 #endif
 
    return uwp;
@@ -174,8 +175,14 @@ static void gfx_ctx_uwp_destroy(void *data)
 
    egl_destroy(&uwp_egl);
 
-#ifdef HAVE_DYLIB
+   /* Xbox/UWP: keep libGLESv2 (ANGLE) loaded. ANGLE registers CoreWindow and
+    * CoreApplication event handlers; unloading the DLL while the window still
+    * dispatches events (switching from a GL core back to the d3d11 menu on
+    * "Close Content") crashed RetroArch with nested exceptions on the UI
+    * thread (libretro/RetroArch#11989). The handle is reused on the next init. */
+#if defined(HAVE_DYLIB) && !defined(__WINRT__)
    dylib_close(dll_handle);
+   dll_handle = NULL;
 #endif
 }
 

@@ -322,7 +322,8 @@ bool egl_bind_api(EGLenum egl_api)
 
 void egl_destroy_gl_dll(void)
 {
-#ifdef HAVE_DYLIB
+   /* UWP: never unload the ANGLE GL DLL, see uwp_egl_ctx.c */
+#if defined(HAVE_DYLIB) && !defined(__WINRT__)
    if (g_egl_gl_dll)
    {
       dylib_close(g_egl_gl_dll);
