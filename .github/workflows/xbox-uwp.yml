@@ -1,0 +1,35 @@
+name: Xbox UWP build (One S)
+
+on:
+  push:
+    branches: [xbox-one-s]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  uwp:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - name: Add msbuild to PATH
+        uses: microsoft/setup-msbuild@v2
+      - name: Compile RetroArch UWP (ReleaseAngle x64, with PDB)
+        working-directory: ${{ github.workspace }}/pkg/msvc-uwp
+        run: |
+          msbuild -m -p:Configuration=ReleaseAngle -p:Platform=x64 -p:GenerateDebugInformation=true -p:AppxPackageSigningEnabled=false .\RetroArch-msvcUWP.sln
+      - name: Collect outputs
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Get-ChildItem -Recurse pkg/msvc-uwp -Include *.exe,*.pdb,*.winmd,*.appx,*.msix,AppxManifest.xml -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notmatch "\\obj\\|\\packages\\" } |
+            ForEach-Object { Copy-Item $_.FullName -Destination ("out/" + $_.Directory.Name + "__" + $_.Name) -Force }
+          Get-ChildItem out | Format-Table Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: retroarch-uwp-x64-ReleaseAngle-${{ github.sha }}
+          path: out/
+          retention-days: 30
