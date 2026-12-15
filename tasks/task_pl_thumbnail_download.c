@@ -251,9 +251,26 @@ static bool task_pl_thumbnail_get_thumbnail_paths(
    raw_url[0]     = '\0';
 
    /* Generate remote path */
+#ifdef __WINRT__
+   /* Xbox fork: thumbnails.libretro.com answers 404 for every image
+    * (12/2026). Fetch from the libretro-thumbnails archive on GitHub
+    * instead: one repository per system, spaces become underscores. */
+   {
+      char repo[256];
+      size_t i;
+      strlcpy(repo, system_name, sizeof(repo));
+      for (i = 0; repo[i]; i++)
+         if (repo[i] == ' ')
+            repo[i] = '_';
+      snprintf(raw_url, raw_url_len,
+            "https://raw.githubusercontent.com/libretro-thumbnails/%s/master/%s/%s",
+            repo, sub_dir, img_name);
+   }
+#else
    snprintf(raw_url, raw_url_len, "%s/%s/%s/%s",
          FILE_PATH_CORE_THUMBNAILS_URL,
          system_name, sub_dir, img_name);
+#endif
 
    if (!raw_url || !*raw_url)
    {
