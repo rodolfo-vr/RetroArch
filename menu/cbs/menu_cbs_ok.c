@@ -69,6 +69,9 @@
 #include "../../record/record_driver.h"
 #include "../../frontend/frontend_driver.h"
 #include "../../defaults.h"
+#ifdef __WINRT__
+#include "../../uwp/uwp_func.h"
+#endif
 #include "../../core_option_manager.h"
 #include "../../msg_hash_lbl_str.h"
 #ifdef HAVE_CHEATS
@@ -3065,6 +3068,18 @@ static int action_ok_playlist_entry_collection(const char *path,
    /* Cache entry label */
    if (entry->label && *entry->label)
       strlcpy(content_label, entry->label, sizeof(content_label));
+
+#ifdef __WINRT__
+   /* Xbox: GameCube / Dreamcast entries can run in the standalone
+    * Dolphin / Flycast apps (pseudo core "<name>_standalone"). */
+   if (     entry->core_path
+         && uwp_launch_standalone(entry->core_path, content_path))
+   {
+      if (playlist_initialized && tmp_playlist)
+         playlist_free(tmp_playlist);
+      return 0;
+   }
+#endif
 
    /* Get core path */
    if (!playlist_entry_has_core(entry))

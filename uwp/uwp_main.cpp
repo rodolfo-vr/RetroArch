@@ -308,8 +308,14 @@ void App::Initialize(CoreApplicationView const& applicationView)
 }
 
 /* Called when the CoreWindow object is created (or re-created). */
+/* The CoreWindow, kept for threads that have none of their own: with
+ * threaded video the video thread creates the swap chain, and
+ * CoreWindow::GetForCurrentThread() is null there. */
+static CoreWindow s_corewindow{ nullptr };
+
 void App::SetWindow(CoreWindow const& window)
 {
+   s_corewindow = window;
    m_sizeChangedToken = window.SizeChanged({ this, &App::OnWindowSizeChanged });
    m_visibilityChangedToken = window.VisibilityChanged({ this, &App::OnVisibilityChanged });
    m_activatedWindowToken = window.Activated({ this, &App::OnWindowActivated });
@@ -420,6 +426,14 @@ void App::OnActivated(CoreApplicationView const& applicationView, IActivatedEven
     * If there is a game in progress, just return */
    if (m_initialized)
       return;
+
+   /* Read the display values here on the UI thread: with threaded
+    * video the video thread asks for them while this thread waits for
+    * it, and dispatching to this thread from there would deadlock. */
+   uwp_get_width();
+   uwp_get_height();
+   uwp_get_refresh_rate();
+   uwp_get_dpi();
 
    if ((ret = rarch_main(argc, argv.data(), NULL)) != 0)
    {
@@ -914,7 +928,10 @@ extern "C" {
 
    void* uwp_get_corewindow(void)
    {
-      return winrt::get_abi(CoreWindow::GetForCurrentThread());
+      CoreWindow window = CoreWindow::GetForCurrentThread();
+      if (window)
+         return winrt::get_abi(window);
+      return winrt::get_abi(s_corewindow);
    }
 
    int current_height = -1;
@@ -1007,9 +1024,16 @@ extern "C" {
       return returnValue;
    }
 
+   static float current_refresh_rate = 0.0f;
+   static float current_dpi          = 0.0f;
+
    float uwp_get_refresh_rate(void)
    {
       float ret              = 0.0f;
+      /* Off the UI thread (threaded video) the UI thread may be the one
+       * waiting for us: answer from the value read on the UI thread. */
+      if (!CoreWindow::GetForCurrentThread() && current_refresh_rate > 0.0f)
+         return current_refresh_rate;
       retro_atomic_int_t finished;
       retro_atomic_int_init(&finished, 0);
       CoreApplication::MainView().CoreWindow().Dispatcher().RunAsync(
@@ -1030,12 +1054,16 @@ extern "C" {
          if (corewindow)
             corewindow.Dispatcher().ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
       }
+      if (ret > 0.0f)
+         current_refresh_rate = ret;
       return ret;
    }
 
    float uwp_get_dpi(void)
    {
       float ret              = 0.0f;
+      if (!CoreWindow::GetForCurrentThread() && current_dpi > 0.0f)
+         return current_dpi;
       retro_atomic_int_t finished;
       retro_atomic_int_init(&finished, 0);
       CoreApplication::MainView().CoreWindow().Dispatcher().RunAsync(
@@ -1051,7 +1079,54 @@ extern "C" {
          if (corewindow)
             corewindow.Dispatcher().ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
       }
+      if (ret > 0.0f)
+         current_dpi = ret;
       return ret;
+   }
+
+   bool uwp_launch_standalone(const char *core_path, const char *content_path)
+   {
+      const char *base;
+      const char *scheme;
+      const char *exe;
+      if (!core_path || !*core_path || !content_path || !*content_path)
+         return false;
+      base = strrchr(core_path, '\\');
+      if (!base)
+         base = strrchr(core_path, '/');
+      base = base ? base + 1 : core_path;
+      if (string_is_equal_noncase(base, "dolphin_standalone_libretro.dll"))
+      {
+         scheme = "dolphin";
+         exe    = "dolphin.exe";
+      }
+      else if (string_is_equal_noncase(base, "flycast_standalone_libretro.dll"))
+      {
+         scheme = "flycast";
+         exe    = "flycast.exe";
+      }
+      else
+         return false;
+
+      try
+      {
+         /* Same form the Xbox frontends use:
+          * <scheme>:?cmd=<exe> "<escaped path>"&launchOnExit=<our protocol>: */
+         hstring back = L"retroarch:";
+         if (Package::Current().Id().Name() == L"RetroArch.Test")
+            back = L"retroarch-test:";
+         hstring uri = to_hstring(std::string_view(scheme)) + L":?cmd=" + to_hstring(std::string_view(exe))
+            + L" \"" + Uri::EscapeComponent(to_hstring(std::string_view(content_path))) + L"\""
+            + L"&launchOnExit=" + back;
+         RARCH_LOG("[UWP] Starting in the standalone app: %s\n", to_string(uri).c_str());
+         Launcher::LaunchUriAsync(Uri(uri));
+         return true;
+      }
+      catch (winrt::hresult_error const& e)
+      {
+         RARCH_ERR("[UWP] Standalone launch failed: 0x%08X\n", (unsigned)e.code());
+      }
+      return false;
    }
 
    void uwp_fill_installed_core_packages(struct string_list *list)

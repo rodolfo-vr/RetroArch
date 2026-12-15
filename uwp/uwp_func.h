@@ -42,6 +42,12 @@ enum retro_language uwp_get_language(void);
 
 void uwp_fill_installed_core_packages(struct string_list *list);
 
+/* Xbox: a playlist entry whose core is "dolphin_standalone_libretro.dll"
+ * or "flycast_standalone_libretro.dll" starts the game in the standalone
+ * Dolphin or Flycast app (protocol launch, back to RetroArch on exit).
+ * Returns false for every other core. */
+bool uwp_launch_standalone(const char *core_path, const char *content_path);
+
 extern const struct rarch_key_map rarch_key_map_uwp[];
 
 extern char uwp_dir_install[DIR_MAX_LENGTH];
