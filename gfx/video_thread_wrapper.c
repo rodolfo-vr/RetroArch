@@ -1224,7 +1224,12 @@ static bool video_thread_handle_packet(
          if (thr->driver_data && thr->driver && thr->driver->alive)
             pkt.data.b = thr->driver->alive(thr->driver_data);
          else
-            pkt.data.b = false;
+            /* No driver up (yet): nothing says the window has gone.
+             * Answering false here made a paused frontend quit while a
+             * reinit was still bringing the driver up (UWP/Xbox). */
+            pkt.data.b = true;
+         if (!pkt.data.b)
+            RARCH_LOG("[Video] Threaded driver reports the window gone.\n");
          /* Published as a frame's would be, so a caller that asked
           * without waiting has it on its next pass. This thread is the
           * word's only writer. */
@@ -2965,6 +2970,8 @@ static void video_thread_loop(void *data)
                {
                   if (thr->driver->alive)
                      alive = thr->driver->alive(thr->driver_data);
+                  if (!alive)
+                     RARCH_LOG("[Video] Threaded frame: driver reports the window gone.\n");
                   if (thr->driver->focus)
                      focus = thr->driver->focus(thr->driver_data);
                   if (thr->driver->has_windowed)
