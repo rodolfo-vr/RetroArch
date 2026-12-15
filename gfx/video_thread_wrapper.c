@@ -2966,6 +2966,14 @@ static void video_thread_loop(void *data)
                else
                   thr->present_repeat = false;
 
+               if (!ret)
+               {
+                  /* One failed frame is not a closed window: keep what
+                   * the last frame said, and say that it failed. */
+                  alive = (retro_atomic_load_acquire_int(&thr->win_flags)
+                        & VIDEO_THREAD_WIN_ALIVE) != 0;
+                  RARCH_LOG("[Video] Threaded frame: driver frame() failed.\n");
+               }
                if (ret)
                {
                   if (thr->driver->alive)
