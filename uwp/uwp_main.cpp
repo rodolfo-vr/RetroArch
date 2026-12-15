@@ -1128,6 +1128,23 @@ extern "C" {
       return ret;
    }
 
+   /* On the UI thread: run what is queued on its dispatcher and say so.
+    * Elsewhere: do nothing and return false. */
+   bool uwp_pump_ui_events(void)
+   {
+      CoreWindow window = CoreWindow::GetForCurrentThread();
+      if (!window)
+         return false;
+      try
+      {
+         window.Dispatcher().ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
+      }
+      catch (winrt::hresult_error const&)
+      {
+      }
+      return true;
+   }
+
    bool uwp_launch_standalone(const char *core_path, const char *content_path)
    {
       const char *base;

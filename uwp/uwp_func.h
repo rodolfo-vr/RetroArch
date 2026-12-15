@@ -48,6 +48,9 @@ void uwp_fill_installed_core_packages(struct string_list *list);
  * Returns false for every other core. */
 bool uwp_launch_standalone(const char *core_path, const char *content_path);
 
+/* Pump the UI thread's CoreDispatcher; false when not on the UI thread. */
+bool uwp_pump_ui_events(void);
+
 extern const struct rarch_key_map rarch_key_map_uwp[];
 
 extern char uwp_dir_install[DIR_MAX_LENGTH];

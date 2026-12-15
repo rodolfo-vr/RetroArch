@@ -551,6 +551,21 @@ static void video_thread_commit_wait(retro_eventcount_t *ec, int key)
       return;
    }
 #endif
+#ifdef __WINRT__
+   /* UWP: the UI thread waiting here must keep its CoreDispatcher
+    * going. Work the video thread queues to it (cursor, view size) and
+    * any call DXGI or ANGLE makes into the CoreWindow's thread would
+    * otherwise wait on a thread that waits on them. */
+   {
+      bool uwp_pump_ui_events(void);
+      if (uwp_pump_ui_events())
+      {
+         retro_eventcount_commit_wait_timeout(ec, key, 1000);
+         uwp_pump_ui_events();
+         return;
+      }
+   }
+#endif
    retro_eventcount_commit_wait(ec, key);
 }
 
