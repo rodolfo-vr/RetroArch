@@ -41,6 +41,7 @@
 #include <retro_timers.h>
 #include <retro_atomic.h>
 #include <sstream>
+#include <functional>
 #include <iomanip>
 
 #include "configuration.h"
@@ -833,6 +834,27 @@ extern "C" {
       return 0;
    }
 
+   /* With threaded video, the video thread calls the window helpers
+    * below, but ApplicationView / CoreWindow only work on the UI thread
+    * (they throw or return null elsewhere). Run such calls on the UI
+    * thread: directly when already there, otherwise queued to it. */
+   static void uwp_run_on_ui_thread(std::function<void()> fn)
+   {
+      if (CoreWindow::GetForCurrentThread())
+      {
+         fn();
+         return;
+      }
+      try
+      {
+         CoreApplication::MainView().CoreWindow().Dispatcher().RunAsync(
+               CoreDispatcherPriority::Normal, DispatchedHandler(fn));
+      }
+      catch (winrt::hresult_error const&)
+      {
+      }
+   }
+
    /* The size arrives as one word in VIDEO_SCALE_PACK's layout, as the
     * prototype in win32_common.h says and every caller passes. */
    bool win32_set_video_mode(void *data, unsigned dims, bool fullscreen)
@@ -841,15 +863,18 @@ extern "C" {
       unsigned height = VIDEO_SCALE_H(dims);
       if (App::GetInstance()->IsInitialized())
       {
-         if (fullscreen !=
-               ApplicationView::GetForCurrentView().IsFullScreenMode())
+         uwp_run_on_ui_thread([width, height, fullscreen]()
          {
-            if (fullscreen)
-               ApplicationView::GetForCurrentView().TryEnterFullScreenMode();
-            else
-               ApplicationView::GetForCurrentView().ExitFullScreenMode();
-         }
-         ApplicationView::GetForCurrentView().TryResizeView(winrt::Windows::Foundation::Size(static_cast<float>(width), static_cast<float>(height)));
+            if (fullscreen !=
+                  ApplicationView::GetForCurrentView().IsFullScreenMode())
+            {
+               if (fullscreen)
+                  ApplicationView::GetForCurrentView().TryEnterFullScreenMode();
+               else
+                  ApplicationView::GetForCurrentView().ExitFullScreenMode();
+            }
+            ApplicationView::GetForCurrentView().TryResizeView(winrt::Windows::Foundation::Size(static_cast<float>(width), static_cast<float>(height)));
+         });
       }
       else
       {
@@ -874,11 +899,24 @@ extern "C" {
 
    void win32_show_cursor(void *data, bool state)
    {
-      CoreWindow::GetForCurrentThread().PointerCursor(state ? CoreCursor(CoreCursorType::Arrow, 0) : nullptr);
+      uwp_run_on_ui_thread([state]()
+      {
+         CoreWindow::GetForCurrentThread().PointerCursor(state ? CoreCursor(CoreCursorType::Arrow, 0) : nullptr);
+      });
    }
 
    bool win32_get_client_rect(RECT* rect)
    {
+      if (!CoreWindow::GetForCurrentThread())
+      {
+         /* Off the UI thread (threaded video): the full output, from
+          * the size read on the UI thread at start. */
+         rect->top    = 0;
+         rect->left   = 0;
+         rect->bottom = uwp_get_height();
+         rect->right  = uwp_get_width();
+         return true;
+      }
       auto bounds = ApplicationView::GetForCurrentView().VisibleBounds();
       rect->top    = static_cast<LONG>(bounds.Y);
       rect->left   = static_cast<LONG>(bounds.X);
