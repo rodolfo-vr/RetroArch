@@ -313,10 +313,15 @@ void App::Initialize(CoreApplicationView const& applicationView)
  * threaded video the video thread creates the swap chain, and
  * CoreWindow::GetForCurrentThread() is null there. */
 static CoreWindow s_corewindow{ nullptr };
+/* Its dispatcher, taken on the UI thread: CoreDispatcher is agile, while
+ * CoreApplication::MainView().CoreWindow() from another thread is a
+ * synchronous call into the UI thread (deadlock while it waits for us). */
+static CoreDispatcher s_dispatcher{ nullptr };
 
 void App::SetWindow(CoreWindow const& window)
 {
    s_corewindow = window;
+   s_dispatcher = window.Dispatcher();
    m_sizeChangedToken = window.SizeChanged({ this, &App::OnWindowSizeChanged });
    m_visibilityChangedToken = window.VisibilityChanged({ this, &App::OnVisibilityChanged });
    m_activatedWindowToken = window.Activated({ this, &App::OnWindowActivated });
@@ -847,8 +852,9 @@ extern "C" {
       }
       try
       {
-         CoreApplication::MainView().CoreWindow().Dispatcher().RunAsync(
-               CoreDispatcherPriority::Normal, DispatchedHandler(fn));
+         if (s_dispatcher)
+            s_dispatcher.RunAsync(CoreDispatcherPriority::Normal,
+                  DispatchedHandler(fn));
       }
       catch (winrt::hresult_error const&)
       {
@@ -986,7 +992,7 @@ extern "C" {
       int ret                = -1;
       retro_atomic_int_t finished;
       retro_atomic_int_init(&finished, 0);
-      CoreApplication::MainView().CoreWindow().Dispatcher().RunAsync(
+      (s_dispatcher ? s_dispatcher : CoreApplication::MainView().CoreWindow().Dispatcher()).RunAsync(
             CoreDispatcherPriority::Normal,
             DispatchedHandler([&surface_scale, &ret, &finished]()
                {
@@ -1031,7 +1037,7 @@ extern "C" {
       int returnValue        = -1;
       retro_atomic_int_t finished;
       retro_atomic_int_init(&finished, 0);
-      CoreApplication::MainView().CoreWindow().Dispatcher().RunAsync(
+      (s_dispatcher ? s_dispatcher : CoreApplication::MainView().CoreWindow().Dispatcher()).RunAsync(
             CoreDispatcherPriority::Normal,
             DispatchedHandler([&surface_scale, &returnValue, &finished]()
                {
@@ -1074,7 +1080,7 @@ extern "C" {
          return current_refresh_rate;
       retro_atomic_int_t finished;
       retro_atomic_int_init(&finished, 0);
-      CoreApplication::MainView().CoreWindow().Dispatcher().RunAsync(
+      (s_dispatcher ? s_dispatcher : CoreApplication::MainView().CoreWindow().Dispatcher()).RunAsync(
             CoreDispatcherPriority::Normal,
             DispatchedHandler([&ret, &finished]()
                {
@@ -1104,7 +1110,7 @@ extern "C" {
          return current_dpi;
       retro_atomic_int_t finished;
       retro_atomic_int_init(&finished, 0);
-      CoreApplication::MainView().CoreWindow().Dispatcher().RunAsync(
+      (s_dispatcher ? s_dispatcher : CoreApplication::MainView().CoreWindow().Dispatcher()).RunAsync(
             CoreDispatcherPriority::Normal,
             DispatchedHandler([&ret, &finished]()
                {
