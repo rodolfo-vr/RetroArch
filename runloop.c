@@ -324,9 +324,67 @@ static void runloop_core_veh_track(dylib_t lib)
    }
 }
 
+/* A handler a core leaves behind that we could not track (one added
+ * while the library was loading, before the import could be pointed
+ * at the wrapper) still sits in the process list after the unload.
+ * Calling it faults on its first instruction, at an address inside the
+ * unloaded library. This guard, kept first in the list, answers that
+ * fault by returning from the dead handler as if it had said
+ * EXCEPTION_CONTINUE_SEARCH: the return address is on top of the stack
+ * at that point, since the call itself succeeded. */
+static struct
+{
+   ULONG_PTR base;
+   ULONG_PTR end;
+} runloop_core_gone[16];
+static unsigned runloop_core_gone_next = 0;
+static PVOID    runloop_core_guard     = NULL;
+
+static LONG WINAPI runloop_core_guard_fn(PEXCEPTION_POINTERS ep)
+{
+#if defined(_M_X64) || defined(__x86_64__)
+   size_t i;
+   ULONG_PTR rip;
+   if (     !ep || !ep->ExceptionRecord || !ep->ContextRecord
+         || ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION)
+      return EXCEPTION_CONTINUE_SEARCH;
+   rip = (ULONG_PTR)ep->ContextRecord->Rip;
+   if ((ULONG_PTR)ep->ExceptionRecord->ExceptionAddress != rip)
+      return EXCEPTION_CONTINUE_SEARCH;
+   for (i = 0; i < sizeof(runloop_core_gone) / sizeof(runloop_core_gone[0]); i++)
+   {
+      if (     runloop_core_gone[i].base
+            && rip >= runloop_core_gone[i].base
+            && rip <  runloop_core_gone[i].end)
+      {
+         ULONG_PTR *sp            = (ULONG_PTR*)ep->ContextRecord->Rsp;
+         ep->ContextRecord->Rip   = sp[0];
+         ep->ContextRecord->Rsp  += sizeof(ULONG_PTR);
+         ep->ContextRecord->Rax   = EXCEPTION_CONTINUE_SEARCH;
+         return EXCEPTION_CONTINUE_EXECUTION;
+      }
+   }
+#endif
+   return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void runloop_core_guard_after_unload(ULONG_PTR base, ULONG_PTR end)
+{
+   runloop_core_gone[runloop_core_gone_next].base = base;
+   runloop_core_gone[runloop_core_gone_next].end  = end;
+   runloop_core_gone_next = (runloop_core_gone_next + 1)
+      % (sizeof(runloop_core_gone) / sizeof(runloop_core_gone[0]));
+   /* Re-add, so the guard is first again, ahead of anything a core
+    * added in front of it. */
+   if (runloop_core_guard)
+      RemoveVectoredExceptionHandler(runloop_core_guard);
+   runloop_core_guard = AddVectoredExceptionHandler(1, runloop_core_guard_fn);
+}
+
 static void runloop_core_dylib_close(dylib_t lib)
 {
    size_t i;
+   ULONG_PTR gone_end = 0;
    for (i = 0; i < RUNLOOP_CORE_VEH_MAX; i++)
    {
       if (runloop_core_veh[i].handle && runloop_core_veh[i].base == (ULONG_PTR)lib)
@@ -338,8 +396,13 @@ static void runloop_core_dylib_close(dylib_t lib)
    }
    for (i = 0; i < (sizeof(runloop_core_mods) / sizeof(runloop_core_mods[0])); i++)
       if (runloop_core_mods[i].base == (ULONG_PTR)lib)
+      {
+         gone_end = runloop_core_mods[i].end;
          runloop_core_mods[i].base = runloop_core_mods[i].end = 0;
+      }
    dylib_close(lib);
+   if (gone_end)
+      runloop_core_guard_after_unload((ULONG_PTR)lib, gone_end);
 }
 #elif defined(HAVE_DYNAMIC)
 #define runloop_core_veh_track(lib) ((void)0)
