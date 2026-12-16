@@ -51,6 +51,10 @@ bool uwp_launch_standalone(const char *core_path, const char *content_path);
 /* Pump the UI thread's CoreDispatcher; false when not on the UI thread. */
 bool uwp_pump_ui_events(void);
 
+/* Restart the app with the given command line (CoreApplication::RequestRestartAsync).
+ * Returns false when the request could not be made. */
+bool uwp_request_restart(const char *args);
+
 extern const struct rarch_key_map rarch_key_map_uwp[];
 
 extern char uwp_dir_install[DIR_MAX_LENGTH];

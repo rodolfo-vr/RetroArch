@@ -807,6 +807,22 @@ void App::ParseProtocolArgs(IActivatedEventArgs const& args, int *argc, std::vec
       }
    }
 
+   else if (args.Kind() == ActivationKind::Launch && !m_initialized)
+   {
+      /* A restart asked for with RequestRestartAsync() comes back as a
+       * launch with these arguments: a RetroArch command line without
+       * the program name. */
+      hstring launch_args = args.as<LaunchActivatedEventArgs>().Arguments();
+      if (!launch_args.empty())
+      {
+         std::string strValue = "retroarch " + to_string(launch_args);
+         std::istringstream iss(strValue);
+         std::string s;
+         while (iss >> std::quoted(s, '"', (char)0))
+            argvTmp->push_back(s);
+      }
+   }
+
    if (!m_initialized)
    {
       int i;
@@ -1143,6 +1159,30 @@ extern "C" {
       {
       }
       return true;
+   }
+
+   bool uwp_request_restart(const char *args)
+   {
+      try
+      {
+         auto op = CoreApplication::RequestRestartAsync(
+               to_hstring(std::string_view(args ? args : "")));
+         op.Completed([](auto const& o, AsyncStatus)
+         {
+            try
+            {
+               RARCH_WARN("[UWP] Restart refused (reason %d).\n",
+                     (int)o.GetResults());
+            }
+            catch (...) { }
+         });
+         return true;
+      }
+      catch (winrt::hresult_error const& e)
+      {
+         RARCH_ERR("[UWP] Restart request failed: 0x%08X\n", (unsigned)e.code());
+      }
+      return false;
    }
 
    bool uwp_launch_standalone(const char *core_path, const char *content_path)

@@ -212,6 +212,7 @@ bool android_get_vfs_authorized_locations(
 
 #if defined(HAVE_DYNAMIC) && defined(__WINRT__)
 #include <windows.h>
+#include "uwp/uwp_func.h"
 /* Xbox/UWP: a core's vectored exception handlers go when the core goes.
  *
  * The MinGW-built Mupen64Plus-Next core adds a vectored exception
@@ -352,6 +353,11 @@ static struct
    int       kind;
 } runloop_core_mem[RUNLOOP_CORE_MEM_MAX];
 static ULONG_PTR runloop_core_mem_owner = 0;
+/* Set when a core that added its own exception handler has been
+ * unloaded: Mupen64Plus-Next leaves more behind than the handler (a
+ * Dreamcast game started next still crashed on the Xbox). The next
+ * different core is then loaded by a fresh start of the app. */
+static bool runloop_core_tainted = false;
 
 typedef LPVOID (WINAPI *runloop_va_fn)(LPVOID, SIZE_T, DWORD, DWORD);
 typedef BOOL   (WINAPI *runloop_vf_fn)(LPVOID, SIZE_T, DWORD);
@@ -549,6 +555,7 @@ static void runloop_core_dylib_close(dylib_t lib)
    {
       if (runloop_core_veh[i].handle && runloop_core_veh[i].base == (ULONG_PTR)lib)
       {
+         runloop_core_tainted = true;
          RemoveVectoredExceptionHandler(runloop_core_veh[i].handle);
          RARCH_LOG("[Core] Removed the core's vectored exception handler before unloading it.\n");
          runloop_core_veh[i].handle = NULL;
@@ -1377,6 +1384,21 @@ static dylib_t load_dynamic_core(const char *path, char *s,
       size_t len)
 {
    bool resolve_symlinks = load_dynamic_core_resolves_symlinks();
+
+#if defined(__WINRT__)
+   if (runloop_core_tainted)
+   {
+      char args[PATH_MAX_LENGTH * 2 + 16];
+      const char *content = path_get(RARCH_PATH_CONTENT);
+      if (content && *content)
+         snprintf(args, sizeof(args), "-L \"%s\" \"%s\"", path, content);
+      else
+         snprintf(args, sizeof(args), "-L \"%s\"", path);
+      RARCH_LOG("[Core] A core left state behind; restarting the app for: %s\n", args);
+      if (uwp_request_restart(args))
+         return NULL;
+   }
+#endif
 
    /* Can't lookup symbols in itself on UWP */
 #if !(defined(__WINRT__) || defined(WINAPI_FAMILY) && WINAPI_FAMILY == WINAPI_FAMILY_PHONE_APP)
