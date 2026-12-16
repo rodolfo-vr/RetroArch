@@ -335,6 +335,124 @@ static PVOID WINAPI runloop_core_add_veh(ULONG first,
    return h;
 }
 
+/* Memory a core maps or reserves and never gives back. Mupen64Plus-Next
+ * maps file views (MapViewOfFileEx, for its fast memory) and imports no
+ * UnmapViewOfFile at all: after it is unloaded the views stay where it
+ * put them, and Flycast, which wants such views at fixed addresses too,
+ * then runs into memory that is not what it mapped (seen on the Xbox:
+ * Dreamcast right after N64 dies with Flycast's own GPF report). The
+ * core's imports are pointed at wrappers that remember what it took;
+ * whatever is still there when the core is unloaded is released. */
+enum { RUNLOOP_CORE_MEM_VA = 1, RUNLOOP_CORE_MEM_VIEW };
+#define RUNLOOP_CORE_MEM_MAX 512
+static struct
+{
+   ULONG_PTR owner;
+   void     *addr;
+   int       kind;
+} runloop_core_mem[RUNLOOP_CORE_MEM_MAX];
+static ULONG_PTR runloop_core_mem_owner = 0;
+
+typedef LPVOID (WINAPI *runloop_va_fn)(LPVOID, SIZE_T, DWORD, DWORD);
+typedef BOOL   (WINAPI *runloop_vf_fn)(LPVOID, SIZE_T, DWORD);
+typedef LPVOID (WINAPI *runloop_mv_fn)(HANDLE, DWORD, DWORD, DWORD, SIZE_T);
+typedef LPVOID (WINAPI *runloop_mvex_fn)(HANDLE, DWORD, DWORD, DWORD, SIZE_T, LPVOID);
+typedef BOOL   (WINAPI *runloop_uv_fn)(LPCVOID);
+static runloop_va_fn   runloop_real_va   = NULL;
+static runloop_vf_fn   runloop_real_vf   = NULL;
+static runloop_mv_fn   runloop_real_mv   = NULL;
+static runloop_mvex_fn runloop_real_mvex = NULL;
+static runloop_uv_fn   runloop_real_uv   = NULL;
+
+static void runloop_core_mem_add(void *addr, int kind)
+{
+   size_t i;
+   if (!addr || !runloop_core_mem_owner)
+      return;
+   for (i = 0; i < RUNLOOP_CORE_MEM_MAX; i++)
+      if (!runloop_core_mem[i].addr)
+      {
+         runloop_core_mem[i].owner = runloop_core_mem_owner;
+         runloop_core_mem[i].addr  = addr;
+         runloop_core_mem[i].kind  = kind;
+         return;
+      }
+}
+
+static void runloop_core_mem_forget(const void *addr, int kind)
+{
+   size_t i;
+   for (i = 0; i < RUNLOOP_CORE_MEM_MAX; i++)
+      if (runloop_core_mem[i].addr == addr && runloop_core_mem[i].kind == kind)
+      {
+         runloop_core_mem[i].addr = NULL;
+         return;
+      }
+}
+
+static LPVOID WINAPI runloop_core_va(LPVOID a, SIZE_T n, DWORD type, DWORD prot)
+{
+   LPVOID r = runloop_real_va(a, n, type, prot);
+   /* A reservation (or a reserve+commit) is a region of its own; a
+    * commit inside one the core already holds is not. */
+   if (r && (type & MEM_RESERVE))
+      runloop_core_mem_add(r, RUNLOOP_CORE_MEM_VA);
+   return r;
+}
+
+static BOOL WINAPI runloop_core_vf(LPVOID a, SIZE_T n, DWORD type)
+{
+   BOOL r = runloop_real_vf(a, n, type);
+   if (r && (type & MEM_RELEASE))
+      runloop_core_mem_forget(a, RUNLOOP_CORE_MEM_VA);
+   return r;
+}
+
+static LPVOID WINAPI runloop_core_mv(HANDLE h, DWORD acc, DWORD hi, DWORD lo, SIZE_T n)
+{
+   LPVOID r = runloop_real_mv(h, acc, hi, lo, n);
+   runloop_core_mem_add(r, RUNLOOP_CORE_MEM_VIEW);
+   return r;
+}
+
+static LPVOID WINAPI runloop_core_mvex(HANDLE h, DWORD acc, DWORD hi, DWORD lo, SIZE_T n, LPVOID at)
+{
+   LPVOID r = runloop_real_mvex(h, acc, hi, lo, n, at);
+   runloop_core_mem_add(r, RUNLOOP_CORE_MEM_VIEW);
+   return r;
+}
+
+static BOOL WINAPI runloop_core_uv(LPCVOID a)
+{
+   BOOL r = runloop_real_uv(a);
+   if (r)
+      runloop_core_mem_forget(a, RUNLOOP_CORE_MEM_VIEW);
+   return r;
+}
+
+static void runloop_core_mem_release(ULONG_PTR owner)
+{
+   size_t i;
+   unsigned views = 0, regions = 0;
+   for (i = 0; i < RUNLOOP_CORE_MEM_MAX; i++)
+   {
+      if (!runloop_core_mem[i].addr || runloop_core_mem[i].owner != owner)
+         continue;
+      if (runloop_core_mem[i].kind == RUNLOOP_CORE_MEM_VIEW)
+      {
+         if (UnmapViewOfFile(runloop_core_mem[i].addr))
+            views++;
+      }
+      else if (runloop_real_vf
+            && runloop_real_vf(runloop_core_mem[i].addr, 0, MEM_RELEASE))
+         regions++;
+      runloop_core_mem[i].addr = NULL;
+   }
+   if (views || regions)
+      RARCH_LOG("[Core] Released what the core left mapped: %u view(s), %u region(s).\n",
+            views, regions);
+}
+
 static void runloop_core_veh_track(dylib_t lib)
 {
    size_t i;
@@ -364,6 +482,7 @@ static void runloop_core_veh_track(dylib_t lib)
       }
    }
    runloop_core_guard_refresh();
+   runloop_core_mem_owner = (ULONG_PTR)base;
    dir = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
    if (!dir->VirtualAddress || !dir->Size)
       return;
@@ -379,13 +498,43 @@ static void runloop_core_veh_track(dylib_t lib)
          DWORD old;
          if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal))
             continue;
+         ULONG_PTR to = 0;
+         const char *nm;
          ibn = (IMAGE_IMPORT_BY_NAME*)(base + names->u1.AddressOfData);
-         if (strcmp((const char*)ibn->Name, "AddVectoredExceptionHandler"))
+         nm  = (const char*)ibn->Name;
+         if (!strcmp(nm, "AddVectoredExceptionHandler"))
+            to = (ULONG_PTR)runloop_core_add_veh;
+         else if (!strcmp(nm, "VirtualAlloc"))
+         {
+            runloop_real_va = (runloop_va_fn)slots->u1.Function;
+            to = (ULONG_PTR)runloop_core_va;
+         }
+         else if (!strcmp(nm, "VirtualFree"))
+         {
+            runloop_real_vf = (runloop_vf_fn)slots->u1.Function;
+            to = (ULONG_PTR)runloop_core_vf;
+         }
+         else if (!strcmp(nm, "MapViewOfFile"))
+         {
+            runloop_real_mv = (runloop_mv_fn)slots->u1.Function;
+            to = (ULONG_PTR)runloop_core_mv;
+         }
+         else if (!strcmp(nm, "MapViewOfFileEx"))
+         {
+            runloop_real_mvex = (runloop_mvex_fn)slots->u1.Function;
+            to = (ULONG_PTR)runloop_core_mvex;
+         }
+         else if (!strcmp(nm, "UnmapViewOfFile"))
+         {
+            runloop_real_uv = (runloop_uv_fn)slots->u1.Function;
+            to = (ULONG_PTR)runloop_core_uv;
+         }
+         if (!to || slots->u1.Function == to)
             continue;
          if (VirtualProtectFromApp(&slots->u1.Function, sizeof(void*),
                   PAGE_READWRITE, &old))
          {
-            slots->u1.Function = (ULONG_PTR)runloop_core_add_veh;
+            slots->u1.Function = to;
             VirtualProtectFromApp(&slots->u1.Function, sizeof(void*), old, &old);
          }
       }
@@ -413,7 +562,12 @@ static void runloop_core_dylib_close(dylib_t lib)
       }
    dylib_close(lib);
    if (gone_end)
+   {
+      runloop_core_mem_release((ULONG_PTR)lib);
+      if (runloop_core_mem_owner == (ULONG_PTR)lib)
+         runloop_core_mem_owner = 0;
       runloop_core_guard_after_unload((ULONG_PTR)lib, gone_end);
+   }
 }
 #elif defined(HAVE_DYNAMIC)
 #define runloop_core_veh_track(lib) ((void)0)
