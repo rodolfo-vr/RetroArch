@@ -63,6 +63,25 @@
 #include <clamping.h>
 #include <string/stdstring.h>
 #include <dynamic/dylib.h>
+
+/* Xbox/UWP: core libraries stay loaded once loaded. The MinGW-built
+ * Mupen64Plus-Next core leaves a vectored exception handler behind
+ * when it is unloaded; the next first-chance exception anywhere in the
+ * process (D3D11CreateDevice raises one through OutputDebugString)
+ * runs that handler in unmapped memory and recurses until the stack
+ * overflows - the crash after Close Content (libretro/RetroArch#11989).
+ * Cores are written to survive retro_deinit()/retro_init() in one
+ * process, as static builds do on every console. */
+#ifdef HAVE_DYNAMIC
+static void runloop_core_dylib_close(dylib_t lib)
+{
+#ifdef __WINRT__
+   (void)lib;
+#else
+   dylib_close(lib);
+#endif
+}
+#endif
 #include <file/config_file.h>
 #include <lists/string_list.h>
 #include <memalign.h>
@@ -895,7 +914,7 @@ static void core_preload_task_cb(retro_task_t *task,
    if (h->generation != core_preload_generation)
    {
       if (h->lib)
-         dylib_close(h->lib);
+         runloop_core_dylib_close(h->lib);
       h->lib = NULL;
       return;
    }
@@ -910,7 +929,7 @@ static void core_preload_task_free(retro_task_t *task)
    if (!h)
       return;
    if (h->lib)
-      dylib_close(h->lib);
+      runloop_core_dylib_close(h->lib);
    if (h->path)
       free(h->path);
    free(h);
@@ -923,7 +942,7 @@ static void core_preload_reset(void)
 {
    if (core_preload_slot_lib)
    {
-      dylib_close(core_preload_slot_lib);
+      runloop_core_dylib_close(core_preload_slot_lib);
       core_preload_slot_lib = NULL;
    }
    if (core_preload_slot_path)
@@ -1062,7 +1081,7 @@ static dylib_t libretro_get_system_info_lib(const char *path,
 
    if (!proc)
    {
-      dylib_close(lib);
+      runloop_core_dylib_close(lib);
       return NULL;
    }
 
@@ -5045,7 +5064,7 @@ bool libretro_get_system_info(
 
 #ifdef HAVE_DYNAMIC
    if (lib)
-      dylib_close(lib);
+      runloop_core_dylib_close(lib);
 #endif
    return true;
 }
@@ -5308,7 +5327,7 @@ static void uninit_libretro_symbols(
 
 #ifdef HAVE_DYNAMIC
    if (lib_handle_local)
-      dylib_close(lib_handle_local);
+      runloop_core_dylib_close(lib_handle_local);
 #endif
 
 #ifdef HAVE_OPENXR
