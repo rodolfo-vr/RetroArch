@@ -64,141 +64,6 @@
 #include <string/stdstring.h>
 #include <dynamic/dylib.h>
 
-#if defined(HAVE_DYNAMIC) && defined(__WINRT__)
-#include <windows.h>
-/* Xbox/UWP: a core's vectored exception handlers go when the core goes.
- *
- * The MinGW-built Mupen64Plus-Next core adds a vectored exception
- * handler (VectoredExcepHandler) and leaves it registered when it is
- * unloaded. The next first-chance exception anywhere in the process -
- * D3D11CreateDevice raises one through OutputDebugString - runs that
- * handler in unmapped memory, which faults, and the faults nest until
- * the stack overflows: the crash after Close Content on N64
- * (libretro/RetroArch#11989; seen in dumps from an Xbox One S).
- *
- * The core's import of AddVectoredExceptionHandler is pointed at a
- * wrapper that remembers the handles, and they are removed before the
- * library is unloaded. Keeping the library loaded instead is no answer:
- * Mupen64Plus-Next then fails to start a second time (err=2). */
-#define RUNLOOP_CORE_VEH_MAX 64
-static struct
-{
-   ULONG_PTR base;
-   ULONG_PTR end;
-   PVOID     handle;
-} runloop_core_veh[RUNLOOP_CORE_VEH_MAX];
-static struct
-{
-   ULONG_PTR base;
-   ULONG_PTR end;
-} runloop_core_mods[16];
-
-static PVOID WINAPI runloop_core_add_veh(ULONG first,
-      PVECTORED_EXCEPTION_HANDLER fn)
-{
-   size_t i, j;
-   PVOID h = AddVectoredExceptionHandler(first, fn);
-   if (!h)
-      return h;
-   for (i = 0; i < ARRAY_SIZE(runloop_core_mods); i++)
-   {
-      if (     (ULONG_PTR)fn >= runloop_core_mods[i].base
-            && (ULONG_PTR)fn <  runloop_core_mods[i].end)
-      {
-         for (j = 0; j < RUNLOOP_CORE_VEH_MAX; j++)
-         {
-            if (!runloop_core_veh[j].handle)
-            {
-               runloop_core_veh[j].base   = runloop_core_mods[i].base;
-               runloop_core_veh[j].end    = runloop_core_mods[i].end;
-               runloop_core_veh[j].handle = h;
-               RARCH_LOG("[Core] Core added a vectored exception handler; it goes with the core.\n");
-               break;
-            }
-         }
-         break;
-      }
-   }
-   return h;
-}
-
-static void runloop_core_veh_track(dylib_t lib)
-{
-   size_t i;
-   BYTE *base = (BYTE*)lib;
-   IMAGE_DOS_HEADER *dos;
-   IMAGE_NT_HEADERS *nt;
-   IMAGE_DATA_DIRECTORY *dir;
-   IMAGE_IMPORT_DESCRIPTOR *imp;
-   if (!base)
-      return;
-   dos = (IMAGE_DOS_HEADER*)base;
-   if (dos->e_magic != IMAGE_DOS_SIGNATURE)
-      return;
-   nt  = (IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
-   if (nt->Signature != IMAGE_NT_SIGNATURE)
-      return;
-   for (i = 0; i < ARRAY_SIZE(runloop_core_mods); i++)
-   {
-      if (runloop_core_mods[i].base == (ULONG_PTR)base)
-         return; /* already done */
-      if (!runloop_core_mods[i].base)
-      {
-         runloop_core_mods[i].base = (ULONG_PTR)base;
-         runloop_core_mods[i].end  = (ULONG_PTR)base
-            + nt->OptionalHeader.SizeOfImage;
-         break;
-      }
-   }
-   dir = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-   if (!dir->VirtualAddress || !dir->Size)
-      return;
-   for (imp = (IMAGE_IMPORT_DESCRIPTOR*)(base + dir->VirtualAddress);
-         imp->Name; imp++)
-   {
-      IMAGE_THUNK_DATA *names = (IMAGE_THUNK_DATA*)(base
-            + (imp->OriginalFirstThunk ? imp->OriginalFirstThunk : imp->FirstThunk));
-      IMAGE_THUNK_DATA *slots = (IMAGE_THUNK_DATA*)(base + imp->FirstThunk);
-      for (; names->u1.AddressOfData; names++, slots++)
-      {
-         IMAGE_IMPORT_BY_NAME *ibn;
-         DWORD old;
-         if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal))
-            continue;
-         ibn = (IMAGE_IMPORT_BY_NAME*)(base + names->u1.AddressOfData);
-         if (strcmp((const char*)ibn->Name, "AddVectoredExceptionHandler"))
-            continue;
-         if (VirtualProtectFromApp(&slots->u1.Function, sizeof(void*),
-                  PAGE_READWRITE, &old))
-         {
-            slots->u1.Function = (ULONG_PTR)runloop_core_add_veh;
-            VirtualProtectFromApp(&slots->u1.Function, sizeof(void*), old, &old);
-         }
-      }
-   }
-}
-
-static void runloop_core_dylib_close(dylib_t lib)
-{
-   size_t i;
-   for (i = 0; i < RUNLOOP_CORE_VEH_MAX; i++)
-   {
-      if (runloop_core_veh[i].handle && runloop_core_veh[i].base == (ULONG_PTR)lib)
-      {
-         RemoveVectoredExceptionHandler(runloop_core_veh[i].handle);
-         RARCH_LOG("[Core] Removed the core's vectored exception handler before unloading it.\n");
-         runloop_core_veh[i].handle = NULL;
-      }
-   }
-   for (i = 0; i < ARRAY_SIZE(runloop_core_mods); i++)
-      if (runloop_core_mods[i].base == (ULONG_PTR)lib)
-         runloop_core_mods[i].base = runloop_core_mods[i].end = 0;
-   dylib_close(lib);
-}
-#elif defined(HAVE_DYNAMIC)
-#define runloop_core_veh_track(lib) ((void)0)
-#define runloop_core_dylib_close(lib) dylib_close(lib)
-#endif
 #include <file/config_file.h>
 #include <lists/string_list.h>
 #include <memalign.h>
@@ -344,6 +209,142 @@ bool android_get_vfs_authorized_locations(
 #include "file_path_special.h"
 #include "ui/ui_companion_driver.h"
 #include "verbosity.h"
+
+#if defined(HAVE_DYNAMIC) && defined(__WINRT__)
+#include <windows.h>
+/* Xbox/UWP: a core's vectored exception handlers go when the core goes.
+ *
+ * The MinGW-built Mupen64Plus-Next core adds a vectored exception
+ * handler (VectoredExcepHandler) and leaves it registered when it is
+ * unloaded. The next first-chance exception anywhere in the process -
+ * D3D11CreateDevice raises one through OutputDebugString - runs that
+ * handler in unmapped memory, which faults, and the faults nest until
+ * the stack overflows: the crash after Close Content on N64
+ * (libretro/RetroArch#11989; seen in dumps from an Xbox One S).
+ *
+ * The core's import of AddVectoredExceptionHandler is pointed at a
+ * wrapper that remembers the handles, and they are removed before the
+ * library is unloaded. Keeping the library loaded instead is no answer:
+ * Mupen64Plus-Next then fails to start a second time (err=2). */
+#define RUNLOOP_CORE_VEH_MAX 64
+static struct
+{
+   ULONG_PTR base;
+   ULONG_PTR end;
+   PVOID     handle;
+} runloop_core_veh[RUNLOOP_CORE_VEH_MAX];
+static struct
+{
+   ULONG_PTR base;
+   ULONG_PTR end;
+} runloop_core_mods[16];
+
+static PVOID WINAPI runloop_core_add_veh(ULONG first,
+      PVECTORED_EXCEPTION_HANDLER fn)
+{
+   size_t i, j;
+   PVOID h = AddVectoredExceptionHandler(first, fn);
+   if (!h)
+      return h;
+   for (i = 0; i < (sizeof(runloop_core_mods) / sizeof(runloop_core_mods[0])); i++)
+   {
+      if (     (ULONG_PTR)fn >= runloop_core_mods[i].base
+            && (ULONG_PTR)fn <  runloop_core_mods[i].end)
+      {
+         for (j = 0; j < RUNLOOP_CORE_VEH_MAX; j++)
+         {
+            if (!runloop_core_veh[j].handle)
+            {
+               runloop_core_veh[j].base   = runloop_core_mods[i].base;
+               runloop_core_veh[j].end    = runloop_core_mods[i].end;
+               runloop_core_veh[j].handle = h;
+               RARCH_LOG("[Core] Core added a vectored exception handler; it goes with the core.\n");
+               break;
+            }
+         }
+         break;
+      }
+   }
+   return h;
+}
+
+static void runloop_core_veh_track(dylib_t lib)
+{
+   size_t i;
+   BYTE *base = (BYTE*)lib;
+   IMAGE_DOS_HEADER *dos;
+   IMAGE_NT_HEADERS *nt;
+   IMAGE_DATA_DIRECTORY *dir;
+   IMAGE_IMPORT_DESCRIPTOR *imp;
+   if (!base)
+      return;
+   dos = (IMAGE_DOS_HEADER*)base;
+   if (dos->e_magic != IMAGE_DOS_SIGNATURE)
+      return;
+   nt  = (IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
+   if (nt->Signature != IMAGE_NT_SIGNATURE)
+      return;
+   for (i = 0; i < (sizeof(runloop_core_mods) / sizeof(runloop_core_mods[0])); i++)
+   {
+      if (runloop_core_mods[i].base == (ULONG_PTR)base)
+         return; /* already done */
+      if (!runloop_core_mods[i].base)
+      {
+         runloop_core_mods[i].base = (ULONG_PTR)base;
+         runloop_core_mods[i].end  = (ULONG_PTR)base
+            + nt->OptionalHeader.SizeOfImage;
+         break;
+      }
+   }
+   dir = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+   if (!dir->VirtualAddress || !dir->Size)
+      return;
+   for (imp = (IMAGE_IMPORT_DESCRIPTOR*)(base + dir->VirtualAddress);
+         imp->Name; imp++)
+   {
+      IMAGE_THUNK_DATA *names = (IMAGE_THUNK_DATA*)(base
+            + (imp->OriginalFirstThunk ? imp->OriginalFirstThunk : imp->FirstThunk));
+      IMAGE_THUNK_DATA *slots = (IMAGE_THUNK_DATA*)(base + imp->FirstThunk);
+      for (; names->u1.AddressOfData; names++, slots++)
+      {
+         IMAGE_IMPORT_BY_NAME *ibn;
+         DWORD old;
+         if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal))
+            continue;
+         ibn = (IMAGE_IMPORT_BY_NAME*)(base + names->u1.AddressOfData);
+         if (strcmp((const char*)ibn->Name, "AddVectoredExceptionHandler"))
+            continue;
+         if (VirtualProtectFromApp(&slots->u1.Function, sizeof(void*),
+                  PAGE_READWRITE, &old))
+         {
+            slots->u1.Function = (ULONG_PTR)runloop_core_add_veh;
+            VirtualProtectFromApp(&slots->u1.Function, sizeof(void*), old, &old);
+         }
+      }
+   }
+}
+
+static void runloop_core_dylib_close(dylib_t lib)
+{
+   size_t i;
+   for (i = 0; i < RUNLOOP_CORE_VEH_MAX; i++)
+   {
+      if (runloop_core_veh[i].handle && runloop_core_veh[i].base == (ULONG_PTR)lib)
+      {
+         RemoveVectoredExceptionHandler(runloop_core_veh[i].handle);
+         RARCH_LOG("[Core] Removed the core's vectored exception handler before unloading it.\n");
+         runloop_core_veh[i].handle = NULL;
+      }
+   }
+   for (i = 0; i < (sizeof(runloop_core_mods) / sizeof(runloop_core_mods[0])); i++)
+      if (runloop_core_mods[i].base == (ULONG_PTR)lib)
+         runloop_core_mods[i].base = runloop_core_mods[i].end = 0;
+   dylib_close(lib);
+}
+#elif defined(HAVE_DYNAMIC)
+#define runloop_core_veh_track(lib) ((void)0)
+#define runloop_core_dylib_close(lib) dylib_close(lib)
+#endif
 
 #include "frontend/frontend_driver.h"
 #ifdef HAVE_THREADS
