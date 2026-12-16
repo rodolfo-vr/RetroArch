@@ -459,6 +459,17 @@ static void runloop_core_mem_release(ULONG_PTR owner)
             views, regions);
 }
 
+/* A core that removes its own handler (Flycast does) is clean: forget
+ * it, so it is neither removed twice nor taken for one left behind. */
+static ULONG WINAPI runloop_core_remove_veh(PVOID h)
+{
+   size_t i;
+   for (i = 0; i < RUNLOOP_CORE_VEH_MAX; i++)
+      if (runloop_core_veh[i].handle == h)
+         runloop_core_veh[i].handle = NULL;
+   return RemoveVectoredExceptionHandler(h);
+}
+
 static void runloop_core_veh_track(dylib_t lib)
 {
    size_t i;
@@ -510,6 +521,8 @@ static void runloop_core_veh_track(dylib_t lib)
          nm  = (const char*)ibn->Name;
          if (!strcmp(nm, "AddVectoredExceptionHandler"))
             to = (ULONG_PTR)runloop_core_add_veh;
+         else if (!strcmp(nm, "RemoveVectoredExceptionHandler"))
+            to = (ULONG_PTR)runloop_core_remove_veh;
          else if (!strcmp(nm, "VirtualAlloc"))
          {
             runloop_real_va = (runloop_va_fn)slots->u1.Function;
