@@ -358,6 +358,11 @@ static ULONG_PTR runloop_core_mem_owner = 0;
  * Dreamcast game started next still crashed on the Xbox). The next
  * different core is then loaded by a fresh start of the app. */
 static bool runloop_core_tainted = false;
+/* The core library loaded last: Flycast removes its own handler but
+ * still cannot be loaded a second time in one process (Xbox: every
+ * second Dreamcast game in a session died with Flycast's GPF report),
+ * so it taints too. */
+static char runloop_core_last_path[PATH_MAX_LENGTH];
 
 typedef LPVOID (WINAPI *runloop_va_fn)(LPVOID, SIZE_T, DWORD, DWORD);
 typedef BOOL   (WINAPI *runloop_vf_fn)(LPVOID, SIZE_T, DWORD);
@@ -580,6 +585,8 @@ static void runloop_core_dylib_close(dylib_t lib)
          gone_end = runloop_core_mods[i].end;
          runloop_core_mods[i].base = runloop_core_mods[i].end = 0;
       }
+   if (strstr(runloop_core_last_path, "flycast"))
+      runloop_core_tainted = true;
    dylib_close(lib);
    if (gone_end)
    {
@@ -1399,7 +1406,11 @@ static dylib_t load_dynamic_core(const char *path, char *s,
    bool resolve_symlinks = load_dynamic_core_resolves_symlinks();
 
 #if defined(__WINRT__)
-   if (runloop_core_tainted)
+   strlcpy(runloop_core_last_path, path, sizeof(runloop_core_last_path));
+   /* Mupen64Plus-Next is loaded in-process even then: it starts again
+    * fine after its own unload (handler and views are cleaned up), but
+    * an app started with -L on it died during GL init on the Xbox. */
+   if (runloop_core_tainted && !strstr(path, "mupen64plus"))
    {
       char args[PATH_MAX_LENGTH * 2 + 16];
       const char *content = path_get(RARCH_PATH_CONTENT);
