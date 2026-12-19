@@ -51,8 +51,6 @@
 
 #if defined(__WINRT__)
 #include <Xinput.h>
-/* uwp/uwp_main.cpp */
-bool uwp_gamepad_vibrate(unsigned index, float left, float right);
 #endif
 
 /* Check if the definitions do not already exist.
@@ -707,28 +705,6 @@ static bool xinput_joypad_rumble(unsigned pad,
    if (   (state->wLeftMotorSpeed  == prev.wLeftMotorSpeed)
        && (state->wRightMotorSpeed == prev.wRightMotorSpeed))
       return true;
-
-#if defined(__WINRT__)
-   /* On Xbox, XInputSetState does not reach the controller: vibrate
-    * through Windows.Gaming.Input as well. The first calls are logged
-    * so the path can be checked in the log. */
-   {
-      static unsigned logged = 0;
-      bool wgi = uwp_gamepad_vibrate((unsigned)xuser,
-            state->wLeftMotorSpeed  / 65535.0f,
-            state->wRightMotorSpeed / 65535.0f);
-      if (logged < 40)
-      {
-         logged++;
-         RARCH_LOG("[Rumble] pad %d strong=%u weak=%u -> WGI %s.\n", xuser,
-               (unsigned)state->wLeftMotorSpeed,
-               (unsigned)state->wRightMotorSpeed, wgi ? "ok" : "no gamepad");
-      }
-      if (g_XInputSetState)
-         g_XInputSetState(xuser, state);
-      return wgi;
-   }
-#endif
 
 #ifdef XINPUT_RUMBLE_THREAD
    /* noted here, written by the rumble writer */

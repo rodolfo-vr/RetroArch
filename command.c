@@ -1483,19 +1483,6 @@ bool command_network_send(const char *cmd_)
 }
 #endif
 
-bool command_rumble_test(command_t *cmd, const char* arg)
-{
-   /* RUMBLE_TEST on|off: both motors of player 1 at three quarters, or
-    * off, through the same path a core's rumble takes. */
-   bool     on = !(arg && strstr(arg, "off"));
-   uint16_t v  = on ? 0xC000 : 0;
-   bool     a  = input_driver_set_rumble(0, 0, RETRO_RUMBLE_STRONG, v);
-   bool     b  = input_driver_set_rumble(0, 0, RETRO_RUMBLE_WEAK,   v);
-   RARCH_LOG("[Rumble] RUMBLE_TEST %s: strong %s, weak %s.\n",
-         on ? "on" : "off", a ? "ok" : "failed", b ? "ok" : "failed");
-   return a || b;
-}
-
 bool command_show_osd_msg(command_t *cmd, const char* arg)
 {
     runloop_msg_queue_push(arg, strlen(arg), 1, 180, false, NULL,

@@ -20,7 +20,6 @@
 #include <winrt/Windows.Devices.Input.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
-#include <winrt/Windows.Gaming.Input.h>
 #include <winrt/Windows.Graphics.Display.h>
 #include <winrt/Windows.Graphics.Display.Core.h>
 #include <winrt/Windows.Storage.h>
@@ -1160,27 +1159,6 @@ extern "C" {
       {
       }
       return true;
-   }
-
-   bool uwp_gamepad_vibrate(unsigned index, float left, float right)
-   {
-      try
-      {
-         auto pads = winrt::Windows::Gaming::Input::Gamepad::Gamepads();
-         if (index >= pads.Size())
-            return false;
-         winrt::Windows::Gaming::Input::GamepadVibration v{};
-         v.LeftMotor    = left;
-         v.RightMotor   = right;
-         v.LeftTrigger  = 0.0;
-         v.RightTrigger = 0.0;
-         pads.GetAt(index).Vibration(v);
-         return true;
-      }
-      catch (winrt::hresult_error const&)
-      {
-         return false;
-      }
    }
 
    bool uwp_request_restart(const char *args)
