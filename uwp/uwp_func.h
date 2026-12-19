@@ -55,6 +55,11 @@ bool uwp_pump_ui_events(void);
  * Returns false when the request could not be made. */
 bool uwp_request_restart(const char *args);
 
+/* Rumble through Windows.Gaming.Input (Gamepad.Vibration), the path that
+ * reaches the controller on Xbox; XInputSetState does not there.
+ * left/right 0..1. Returns false when there is no such gamepad. */
+bool uwp_gamepad_vibrate(unsigned index, float left, float right);
+
 extern const struct rarch_key_map rarch_key_map_uwp[];
 
 extern char uwp_dir_install[DIR_MAX_LENGTH];
