@@ -5367,6 +5367,22 @@ bool command_get_memory_map(command_t *cmd, const char *arg)
    return true;
 }
 
+/* Two answers give the frame rate over the time between them. */
+bool command_get_frames(command_t *cmd, const char* arg)
+{
+   char reply[96];
+   size_t _len;
+
+   if (!cmd || !cmd->replier)
+      return false;
+
+   _len = snprintf(reply, sizeof(reply), "GET_FRAMES %" PRIu64 " %" PRIu64,
+         (uint64_t)video_driver_get_frame_count(),
+         (uint64_t)cpu_features_get_time_usec());
+   cmd->replier(cmd, reply, _len);
+   return true;
+}
+
 bool command_get_status(command_t *cmd, const char* arg)
 {
    size_t _len;
