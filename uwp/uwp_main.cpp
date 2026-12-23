@@ -36,6 +36,8 @@
 #include <boolean.h>
 #include <encodings/utf.h>
 #include <string/stdstring.h>
+#include <file/file_path.h>
+#include <streams/file_stream.h>
 #include <lists/string_list.h>
 #include <queues/task_queue.h>
 #include <retro_timers.h>
@@ -1185,6 +1187,38 @@ extern "C" {
       return false;
    }
 
+   /* Another build of a standalone app can take over: the first line of
+    * <config folder>\standalone-<name>.txt is its URI scheme. Deleting the
+    * file switches back to the default app. */
+   static std::string uwp_standalone_scheme(const char *name)
+   {
+      char dir[PATH_MAX_LENGTH];
+      char path[PATH_MAX_LENGTH];
+      char file[64];
+      void *buf            = NULL;
+      int64_t len          = 0;
+      std::string scheme   = name;
+      settings_t *settings = config_get_ptr();
+
+      if (!settings || !*settings->paths.directory_menu_config)
+         return scheme;
+      fill_pathname_expand_special(dir,
+            settings->paths.directory_menu_config, sizeof(dir));
+      snprintf(file, sizeof(file), "standalone-%s.txt", name);
+      fill_pathname_join_special(path, dir, file, sizeof(path));
+      if (!path_is_valid(path) || !filestream_read_file(path, &buf, &len) || !buf)
+         return scheme;
+
+      std::string line((const char*)buf, (size_t)len);
+      free(buf);
+      line = line.substr(0, line.find_first_of("\r\n \t"));
+      if (     !line.empty() && line.size() < 40
+            && line.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-.+")
+               == std::string::npos)
+         scheme = line;
+      return scheme;
+   }
+
    bool uwp_launch_standalone(const char *core_path, const char *content_path)
    {
       const char *base;
@@ -1216,7 +1250,7 @@ extern "C" {
          hstring back = L"retroarch:";
          if (Package::Current().Id().Name() == L"RetroArch.Test")
             back = L"retroarch-test:";
-         hstring uri = to_hstring(std::string_view(scheme)) + L":?cmd=" + to_hstring(std::string_view(exe))
+         hstring uri = to_hstring(uwp_standalone_scheme(scheme)) + L":?cmd=" + to_hstring(std::string_view(exe))
             + L" \"" + Uri::EscapeComponent(to_hstring(std::string_view(content_path))) + L"\""
             + L"&launchOnExit=" + back;
          RARCH_LOG("[UWP] Starting in the standalone app: %s\n", to_string(uri).c_str());
