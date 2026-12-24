@@ -363,6 +363,11 @@ static bool runloop_core_tainted = false;
  * second Dreamcast game in a session died with Flycast's GPF report),
  * so it taints too. */
 static char runloop_core_last_path[PATH_MAX_LENGTH];
+/* The core that is running. Its library may be opened a second time
+ * while it runs: starting the next game of the same system asks the
+ * core for its system info first, and that open and close hits the
+ * same module. */
+static dylib_t runloop_core_running = NULL;
 
 typedef LPVOID (WINAPI *runloop_va_fn)(LPVOID, SIZE_T, DWORD, DWORD);
 typedef BOOL   (WINAPI *runloop_vf_fn)(LPVOID, SIZE_T, DWORD);
@@ -569,6 +574,15 @@ static void runloop_core_dylib_close(dylib_t lib)
 {
    size_t i;
    ULONG_PTR gone_end = 0;
+   /* Only one reference less: the running core keeps its exception
+    * handler and its memory. Taking them away here broke a core that
+    * needs them (Flycast's fast memory) and marked the session as
+    * tainted. */
+   if (lib && lib == runloop_core_running)
+   {
+      dylib_close(lib);
+      return;
+   }
    for (i = 0; i < RUNLOOP_CORE_VEH_MAX; i++)
    {
       if (runloop_core_veh[i].handle && runloop_core_veh[i].base == (ULONG_PTR)lib)
@@ -5510,6 +5524,9 @@ bool runloop_init_libretro_symbols(
                }
                lib_handle_local = runloop_st->lib_handle;
                runloop_core_veh_track(lib_handle_local);
+#if defined(__WINRT__)
+               runloop_core_running = lib_handle_local;
+#endif
             }
 #ifdef HAVE_RUNAHEAD
             else
@@ -5719,6 +5736,9 @@ static void uninit_libretro_symbols(
    memset(current_core, 0, sizeof(struct retro_core_t));
 
 #ifdef HAVE_DYNAMIC
+#if defined(__WINRT__)
+   runloop_core_running = NULL; /* now it really goes */
+#endif
    if (lib_handle_local)
       runloop_core_dylib_close(lib_handle_local);
 #endif
