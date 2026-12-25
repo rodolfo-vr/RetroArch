@@ -1688,6 +1688,7 @@ bool menu_dress_frame(const menu_game_info_view_t *v, float x, float y, float w,
 
 static char gi_rest_key[PATH_MAX_LENGTH];
 static gfx_surface_t *gi_rest_sign;
+static gfx_surface_t *gi_rest_icons;   /* the tiles' symbols, a row of squares; no file: no tiles */
 static int gi_rest_level;
 static retro_time_t gi_rest_since;
 
@@ -1726,6 +1727,7 @@ static void gi_rest_end(void)
    gi_rest_art    = "";
    gi_unload_skin(&gi_rest);
    gi_retire(&gi_rest_sign);
+   gi_retire(&gi_rest_icons);
    gi_rest_key[0] = '\0';
 }
 
@@ -1748,6 +1750,42 @@ void menu_rest_render(bool on, const char *core, const char *content)
    gi_rest_art = gi_core_art(core, content);
    snprintf(sub, sizeof(sub), "titel/pause-%s.png", gi_rest.skin);
    gi_submit(&gi_rest_sign, sub);
+   {
+      char path[PATH_MAX_LENGTH];
+      gi_dir(path, sizeof(path), "titel/kacheln.png");
+      if (path_is_valid(path))
+         gi_submit(&gi_rest_icons, "titel/kacheln.png");
+   }
+}
+
+/* Main thread */
+bool menu_rest_tiles(void)
+{
+   return gi_rest_icons != NULL;
+}
+
+/* Drawing thread. The symbol @cell of the row; @frame: the console's frame around @x .. @h */
+void menu_rest_icon(const menu_game_info_view_t *v, unsigned cell, float x, float y, float size)
+{
+   gfx_surface_t *icons = GI_TAKE(gi_rest_icons);
+   float c;
+   if (!GFX_SURFACE_HANDLE(icons))
+      return;
+   c = (float)VIDEO_SCALE_H(icons->dims);
+   gi_begin(icons, (float)VIDEO_SCALE_W(icons->dims), c);
+   gi_put(v, c * cell, 0.0f, c, c, x, y, size, size, 0.0f, false, 1.0f);
+   gi_flush(v);
+}
+
+void menu_rest_frame(const menu_game_info_view_t *v, float x, float y, float w, float h, float scale)
+{
+   gfx_surface_t *tex = GI_TAKE(gi_rest.tex);
+   if (!GFX_SURFACE_HANDLE(tex))
+      return;
+   gi_d = &gi_rest;
+   gi_begin(tex, (float)VIDEO_SCALE_W(tex->dims), (float)VIDEO_SCALE_H(tex->dims));
+   gi_frame(v, x, y, w, h, scale * (float)VIDEO_SCALE_H(v->video_dims) / 1080.0f, false);
+   gi_flush(v);
 }
 
 bool menu_rest_ready(void)

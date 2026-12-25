@@ -548,6 +548,8 @@ enum ozone_handle_flags2
    OZONE_FLAG2_COLOR_THEME_WRITE_PENDING             = (1 << 15)
 };
 
+#define KINO_TILES 24
+
 struct ozone_handle
 {
    menu_input_pointer_t pointer; /* retro_time_t alignment */
@@ -629,6 +631,9 @@ struct ozone_handle
    bool kino_rest;        /* drawing thread: over a game, in the dress of its console */
    retro_time_t kino_rest_since;
    float kino_rest_in;    /* 0 to 1, how far it has come up */
+   uint8_t kino_tile_num; /* the menu over a game as tiles, 0: as a list */
+   uint8_t kino_tile[KINO_TILES];      /* entry of each tile */
+   uint8_t kino_tile_kind[KINO_TILES]; /* row of kino_tile_kinds */
    bool kino_mixed;       /* a list with games of several systems: each row names its own */
 
    size_t categories_selection_ptr; /* active tab id  */
@@ -10199,6 +10204,114 @@ static enum menu_action ozone_parse_menu_entry_action(
 }
 
 /* Menu entry action callback */
+/* ---- the menu over a game as tiles, two side by side ----
+ * What is used often comes first. The first tile has a row of its own. */
+static const struct { enum msg_hash_enums id; uint8_t icon; const char *name; } kino_tile_kinds[] = {
+   {MENU_ENUM_LABEL_RESUME_CONTENT,               0, "Weiterspielen"},
+   {MENU_ENUM_LABEL_SAVE_STATE,                   1, "Speichern"},
+   {MENU_ENUM_LABEL_LOAD_STATE,                   2, "Laden"},
+   {MENU_ENUM_LABEL_RESTART_CONTENT,              3, "Von vorn"},
+   {MENU_ENUM_LABEL_CLOSE_CONTENT,                4, "Spiel beenden"},
+   {MENU_ENUM_LABEL_DISK_OPTIONS,                12, "Disc wechseln"},
+   {MENU_ENUM_LABEL_SAVESTATE_LIST,               1, "Spielstände"},
+   {MENU_ENUM_LABEL_STATE_SLOT,                  10, "Speicherplatz"},
+   {MENU_ENUM_LABEL_TAKE_SCREENSHOT,              5, "Bildschirmfoto"},
+   {MENU_ENUM_LABEL_ACHIEVEMENT_LIST,            11, "Erfolge"},
+   {MENU_ENUM_LABEL_ADD_TO_FAVORITES,             6, "Zu Favoriten"},
+   {MENU_ENUM_LABEL_ADD_TO_FAVORITES_PLAYLIST,    6, "Zu Favoriten"},
+   {MENU_ENUM_LABEL_CORE_CHEAT_OPTIONS,           9, "Cheats"},
+   {MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS, 8, "Steuerung"},
+   {MENU_ENUM_LABEL_CORE_OPTIONS,                 7, "Spieloptionen"}
+};
+#define KINO_TILE_OTHER 13
+
+/* Main thread, each frame */
+static void ozone_kino_tiles_render(ozone_handle_t *ozone)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_t *list          = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   uint8_t tile[KINO_TILES], kind[KINO_TILES];
+   uint8_t num                = 0;
+   unsigned k;
+   size_t i;
+
+   if (     list && list->size && list->size <= KINO_TILES
+         && *menu_rest_art() && menu_rest_tiles() && menu_is_running_quick_menu())
+   {
+      for (k = 0; k <= ARRAY_SIZE(kino_tile_kinds); k++)
+         for (i = 0; i < list->size; i++)
+         {
+            menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[i].actiondata;
+            enum msg_hash_enums id    = cbs ? cbs->enum_idx : MSG_UNKNOWN;
+            unsigned known;
+            for (known = 0; known < ARRAY_SIZE(kino_tile_kinds); known++)
+               if (kino_tile_kinds[known].id == id)
+                  break;
+            if (known == k)
+            {
+               tile[num]   = (uint8_t)i;
+               kind[num++] = (uint8_t)k;
+            }
+         }
+      if (kino_tile_kinds[kind[0]].id != MENU_ENUM_LABEL_RESUME_CONTENT)
+         num = 0;
+   }
+   if (     num == ozone->kino_tile_num
+         && !memcmp(tile, ozone->kino_tile, num) && !memcmp(kind, ozone->kino_tile_kind, num))
+      return;
+   ozone->kino_tile_num = 0;
+   memcpy(ozone->kino_tile, tile, num);
+   memcpy(ozone->kino_tile_kind, kind, num);
+   ozone->kino_tile_num = num;
+}
+
+/* Main thread. true: the tiles have used the key */
+static bool ozone_kino_tiles_action(ozone_handle_t *ozone, enum menu_action action)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   int num                    = ozone->kino_tile_num;
+   int at                     = 0;
+   if (!num)
+      return false;
+   while (at < num && ozone->kino_tile[at] != menu_st->selection_ptr)
+      at++;
+   if (at == num)
+      at = 0;
+   switch (action)
+   {
+      case MENU_ACTION_UP:
+         if (at == 0)
+            at = num - 1;
+         else
+            at = at <= 2 ? 0 : at - 2;
+         break;
+      case MENU_ACTION_DOWN:
+         if (at == 0)
+            at = 1;
+         else if (at + 2 < num)
+            at += 2;
+         else /* a short last row: its only tile, then from the top again */
+            at = ((at & 1) == 0 && at + 1 < num) ? at + 1 : 0;
+         break;
+      case MENU_ACTION_LEFT:
+         if (at && !(at & 1))
+            at--;
+         break;
+      case MENU_ACTION_RIGHT:
+         if ((at & 1) && at + 1 < num)
+            at++;
+         break;
+      default:
+         return false;
+   }
+   if (at < num && menu_st->selection_ptr != ozone->kino_tile[at])
+   {
+      menu_st->selection_ptr = ozone->kino_tile[at];
+      ozone_selection_changed(ozone, false);
+   }
+   return true;
+}
+
 static int ozone_menu_entry_action(
       void *userdata,
       menu_entry_t *entry,
@@ -10211,6 +10324,8 @@ static int ozone_menu_entry_action(
    settings_t *settings        = config_get_ptr();
    menu_entry_t *entry_ptr     = entry;
    size_t selection            = i;
+   if (ozone_kino_tiles_action(ozone, action))
+      return 0;
 #ifdef HAVE_CHEEVOS
    if (     ozone_is_kino(ozone) && action != MENU_ACTION_NOOP
          && (  (ozone->game_info && menu_goals_action(action))
@@ -12131,6 +12246,7 @@ static void ozone_render(void *data,
          && (ozone->flags & OZONE_FLAG_LIBRETRO_RUNNING)
          && ozone->sidebar_offset + ozone->dimensions_sidebar_width < 0.5f,
          path_get(RARCH_PATH_CORE), path_get(RARCH_PATH_CONTENT));
+   ozone_kino_tiles_render(ozone);
    ozone_kino_render(ozone);
    ozone_game_info_render(ozone);
 #ifdef HAVE_CHEEVOS
@@ -13411,6 +13527,81 @@ static void ozone_kino_frame(ozone_handle_t *ozone, gfx_display_t *p_disp,
    }
 }
 
+/* Drawing thread: the tiles inside the frame at @x .. @h */
+static void ozone_kino_tiles_frame(ozone_handle_t *ozone, const menu_game_info_view_t *v,
+      file_list_t *list, float x, float y, float w, float h)
+{
+   float s        = (float)VIDEO_SCALE_H(v->video_dims) / 1080.0f;
+   float t        = (float)(cpu_features_get_time_usec() - ozone->kino_rest_since) / 1000000.0f;
+   float gap      = 16.0f * s;
+   float big      = 138.0f * s;
+   int num        = ozone->kino_tile_num;
+   int rows       = num > 5 ? (num - 4) / 2 : 0;    /* the small ones, below the first five */
+   float small    = rows ? (h - 72.0f * s - 3.0f * (big + gap) - 10.0f * s) / rows - gap : 0.0f;
+   float half     = (w - 72.0f * s - gap) * 0.5f;
+   uint32_t alpha = (uint32_t)(v->alpha * 255.0f);
+   menu_entry_t *entry = &ozone->draw_entry.entry;
+   int i, j;
+
+   if (small > 92.0f * s)
+      small = 92.0f * s;
+   for (i = 0; i < num; i++)
+   {
+      const font_data_impl_t *font;
+      char text[NAME_MAX_LENGTH];
+      float col[16];
+      int row        = i ? 1 + (i - 1) / 2 : 0;
+      bool large     = row < 3;
+      bool on        = ozone->kino_tile[i] == ozone->selection;
+      unsigned kind  = ozone->kino_tile_kind[i];
+      float tx       = x + 36.0f * s + ((i && !(i & 1)) ? half + gap : 0.0f);
+      float ty       = y + 36.0f * s + (large ? row * (big + gap)
+            : 3.0f * (big + gap) + 10.0f * s + (row - 3) * (small + gap));
+      float tw       = i ? half : half * 2.0f + gap;
+      float th       = large ? big : small;
+      float icon     = large ? 80.0f * s : (small < 64.0f * s ? small * 0.66f : 48.0f * s);
+      float grow     = on ? (3.0f + 2.0f * sinf(t * 4.0f)) * s : 0.0f;
+
+      if (ozone->kino_tile[i] >= list->size)
+         return;
+      for (j = 0; j < 4; j++)
+      {
+         float k = on ? 0.80f : 0.16f;
+         col[j * 4 + 0] = ozone->kino_color[0] * k + (on ? 0.04f : 0.02f);
+         col[j * 4 + 1] = ozone->kino_color[1] * k + (on ? 0.04f : 0.02f);
+         col[j * 4 + 2] = ozone->kino_color[2] * k + (on ? 0.06f : 0.04f);
+         col[j * 4 + 3] = v->alpha * (on ? 0.96f : 0.78f);
+      }
+      gfx_display_draw_quad(v->p_disp, v->userdata, v->video_dims,
+            (int)(tx - grow), (int)(ty - grow),
+            VIDEO_SCALE_PACK((unsigned)(tw + grow * 2.0f), (unsigned)(th + grow * 2.0f)),
+            v->video_dims, col, NULL);
+      if (on)
+         menu_rest_frame(v, tx - grow - 6.0f * s, ty - grow - 6.0f * s,
+               tw + grow * 2.0f + 12.0f * s, th + grow * 2.0f + 12.0f * s, 0.6f);
+      menu_rest_icon(v, kind < ARRAY_SIZE(kino_tile_kinds) ? kino_tile_kinds[kind].icon : KINO_TILE_OTHER,
+            tx + (large ? 30.0f : 24.0f) * s, ty + (th - icon) * 0.5f, icon);
+
+      if (kind < ARRAY_SIZE(kino_tile_kinds) && kino_tile_kinds[kind].id != MENU_ENUM_LABEL_STATE_SLOT)
+         strlcpy(text, kino_tile_kinds[kind].name, sizeof(text));
+      else
+      {
+         MENU_ENTRY_INITIALIZE((*entry));
+         entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED;
+         menu_entry_get(entry, 0, ozone->kino_tile[i], list, true);
+         if (kind < ARRAY_SIZE(kino_tile_kinds))
+            snprintf(text, sizeof(text), "%s %s", kino_tile_kinds[kind].name, entry->value);
+         else
+            strlcpy(text, *entry->rich_label ? entry->rich_label : entry->path, sizeof(text));
+      }
+      font = large ? &ozone->fonts.title : &ozone->fonts.entries_label;
+      gfx_display_draw_text(font->font, text,
+            tx + (large ? 30.0f : 24.0f) * s + icon + (large ? 30.0f : 22.0f) * s,
+            ty + (th - font->line_height) * 0.5f + font->line_ascender,
+            v->video_dims, 0xFFFFFF00 | alpha, TEXT_ALIGN_LEFT, 1.0f, false, 1.0f, false);
+   }
+}
+
 static void ozone_frame(void *data, video_frame_info_t *video_info)
 {
    math_matrix_4x4 mymat                  = {{ 0.0f }};
@@ -13741,6 +13932,23 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
                   - (ozone->kino_rest ? video_height * 34 / 1080 : 0)));
 
    /* Current list */
+   if (ozone->kino_rest && ozone->kino_tile_num)
+   {
+      menu_game_info_view_t v;
+      float pad    = (float)ozone_get_entries_padding(ozone);
+      float s      = (float)video_height / 1080.0f;
+      memset(&v, 0, sizeof(v));
+      v.p_disp     = p_disp;
+      v.userdata   = userdata;
+      v.video_dims = VIDEO_SCALE_PACK(video_width, video_height);
+      v.matrix     = &mymat;
+      v.alpha      = ozone->animations.alpha * ozone->kino_rest_in;
+      ozone_kino_tiles_frame(ozone, &v, MENU_LIST_GET_SELECTION(menu_list, 0),
+            pad - 40.0f * s, (float)ozone->dimensions.header_height - 4.0f * s,
+            (float)video_width - pad * 2.0f - (float)ozone_kino_side(ozone, video_width) + 80.0f * s,
+            (float)(video_height - ozone->dimensions.header_height - ozone->dimensions.footer_height) - 2.0f * s);
+   }
+   else
    ozone_draw_entries(ozone, icons_tex,
          p_disp,
          p_anim,
@@ -13758,7 +13966,7 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
          );
 
    /* Old list */
-   if (ozone->flags & OZONE_FLAG_DRAW_OLD_LIST)
+   if ((ozone->flags & OZONE_FLAG_DRAW_OLD_LIST) && !(ozone->kino_rest && ozone->kino_tile_num))
       ozone_draw_entries(ozone, icons_tex,
             p_disp,
             p_anim,
