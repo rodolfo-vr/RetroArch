@@ -1,0 +1,49 @@
+/*  RetroArch - A frontend for libretro.
+ *
+ *  RetroArch is free software: you can redistribute it and/or modify it under the terms
+ *  of the GNU General Public License as published by the Free Software Found-
+ *  ation, either version 3 of the License, or (at your option) any later version. */
+
+#ifndef __MENU_GAME_INFO_H
+#define __MENU_GAME_INFO_H
+
+#include <boolean.h>
+#include <retro_common_api.h>
+
+#include "../gfx/font_driver.h"
+#include "../gfx/gfx_display.h"
+#include "../gfx/gfx_thumbnail.h"
+
+RETRO_BEGIN_DECLS
+
+/* The page about one game (theme "kino"): facts, two short texts, level, ratings.
+ * Data: retrorama/info/<db_name>.idx and .txt next to the assets directory. */
+
+typedef struct
+{
+   gfx_display_t *p_disp;
+   void *userdata;
+   unsigned video_dims;
+   font_data_impl_t *font_big;     /* values */
+   font_data_impl_t *font_text;    /* texts */
+   font_data_impl_t *font_small;   /* captions */
+   gfx_thumbnail_t *cover;
+   gfx_thumbnail_t *title;
+   const float *color;             /* the system's colour, rgb */
+   int top;                        /* below the header */
+   int bottom;                     /* above the footer */
+   float alpha;
+} menu_game_info_view_t;
+
+/* Main thread. Reads the record of a game when it is not the one shown already. */
+void menu_game_info_select(const char *db_name, const char *content_path);
+/* Main thread. Forget everything, the files are read again. */
+void menu_game_info_reset(void);
+/* Is there a record for the selected game? */
+bool menu_game_info_available(void);
+/* The thread that draws the menu. Texts are not flushed here. */
+void menu_game_info_draw(const menu_game_info_view_t *v);
+
+RETRO_END_DECLS
+
+#endif

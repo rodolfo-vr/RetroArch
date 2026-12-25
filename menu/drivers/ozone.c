@@ -43,6 +43,7 @@
 #include "../menu_screensaver.h"
 #include "ozone_color_themes.h"
 #include "../menu_system_style.h"
+#include "../menu_game_info.h"
 
 #include "../../msg_hash_lbl_str.h"
 #include "../../gfx/gfx_animation.h"
@@ -617,6 +618,8 @@ struct ozone_handle
    float kino_art_alpha;
    char kino_art_want[24];
    char kino_art_shown[24];
+   bool game_info;   /* the page about a game stands in for the full-screen thumbnails */
+   bool game_info_left;   /* the cover is the left thumbnail */
 
    size_t categories_selection_ptr; /* active tab id  */
    size_t categories_active_idx_old;
@@ -8452,6 +8455,27 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
       if ((view_width < 1) || (view_height < 1))
          goto error;
 
+      if (ozone->game_info)
+      {
+         menu_game_info_view_t v;
+         v.p_disp     = p_disp;
+         v.userdata   = userdata;
+         v.video_dims = video_dims;
+         v.font_big   = &ozone->fonts.entries_label;
+         v.font_text  = &ozone->fonts.entries_label;
+         v.font_small = &ozone->fonts.entries_sublabel;
+         v.cover      = ozone->game_info_left ? &ozone->thumbnails.left : &ozone->thumbnails.right;
+         v.title      = ozone->game_info_left ? &ozone->thumbnails.right : &ozone->thumbnails.left;
+         v.color      = ozone->kino_color;
+         v.top        = ozone->dimensions.header_height + ozone->dimensions.spacer_1px;
+         v.bottom     = (int)video_height - ozone->dimensions.footer_height;
+         v.alpha      = ozone->animations.fullscreen_thumbnail_alpha;
+         menu_game_info_draw(&v);
+         font_flush(video_dims, &ozone->fonts.entries_label);
+         font_flush(video_dims, &ozone->fonts.entries_sublabel);
+         return;
+      }
+
       /* Get number of 'active' thumbnails */
       show_right_thumbnail =
             (  right_thumbnail->status == GFX_THUMBNAIL_STATUS_AVAILABLE
@@ -10596,6 +10620,17 @@ static void ozone_cache_footer_labels(ozone_handle_t *ozone)
          &ozone->footer_labels.combo_right,
          MSG_INPUT_COMBO_SET_BUTTONS);
 
+   /* The key of the full-screen thumbnails opens the page about the game */
+   if (ozone_is_kino(ozone))
+   {
+      ozone_footer_label_t *label = &ozone->footer_labels.fullscreen_thumbnails;
+      label->str   = "Spielinfo";
+      label->width = font_driver_get_message_width(ozone->fonts.footer.font,
+            label->str, strlen(label->str), 1.0f);
+      if (label->width < 0)
+         label->width = (int)(strlen(label->str) * ozone->fonts.footer.glyph_width);
+   }
+
    /* Record current language setting */
    ozone->footer_labels_language = *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE);
 }
@@ -10845,6 +10880,49 @@ static void ozone_kino_context_destroy(ozone_handle_t *ozone)
    ozone->kino_base         = NULL;
    ozone->kino_art          = NULL;
    ozone->kino_art_shown[0] = '\0';
+}
+
+/* Main thread, each frame while the page is up: which game it is about.
+ * Lists of games and the menu of one, not a running game or its states. */
+static void ozone_game_info_render(ozone_handle_t *ozone)
+{
+   const struct playlist_entry *entry = NULL;
+   struct menu_state *menu_st         = menu_state_get_ptr();
+   file_list_t *list                  = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   playlist_t *playlist               = playlist_get_cached();
+   size_t selection                   = menu_st->selection_ptr;
+
+   if (!(ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
+         | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS)))
+   {
+      if (ozone->animations.fullscreen_thumbnail_alpha <= 0.0f)
+         ozone->game_info = false;
+      return;
+   }
+   if (     !ozone_is_kino(ozone)
+         || (ozone->flags & OZONE_FLAG_IS_STATE_SLOT)
+         || !playlist)
+      ozone->game_info = false;
+   else if (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+   {
+      if (     list && selection < list->size
+            && list->list[selection].type == FILE_TYPE_RPL_ENTRY)
+         playlist_get_index(playlist, list->list[selection].entry_idx, &entry);
+   }
+   else if (   (ozone->flags2 & OZONE_FLAG2_IS_QUICK_MENU)
+            && !menu_is_running_quick_menu()
+            && !*ozone->savestate_thumbnail_file_path)
+      playlist_get_index(playlist, ozone->playlist_index, &entry);
+
+   if (entry)
+   {
+      menu_game_info_select(entry->db_name, entry->path);
+      ozone->game_info_left = strstr(menu_st->thumbnail_path_data->left_path,
+            "Named_Boxarts") != NULL;
+      ozone->game_info      = true;
+   }
+   else
+      ozone->game_info = false;
 }
 
 /* Main thread, each frame: which system is looked at, and its picture.
@@ -11884,6 +11962,7 @@ static void ozone_render(void *data,
    ozone->cursor_fade_started = false;
    GFX_ANIMATION_CLEAR_ACTIVE(p_anim);
    ozone_kino_render(ozone);
+   ozone_game_info_render(ozone);
 
    /* The frame's thumbnail requests go out together */
    gfx_thumbnail_flush_requests();
@@ -12210,6 +12289,7 @@ static void ozone_draw_footer(
 
    ozone->footer_labels.cycle_thumbnails.show      =
             ozone->footer_labels.fullscreen_thumbnails.show
+         && !ozone->game_info
          && ((ozone->flags2 & OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS) || (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS))
          && !(ozone->flags & OZONE_FLAG_IS_FILE_LIST)
          && !*ozone->savestate_thumbnail_file_path;
