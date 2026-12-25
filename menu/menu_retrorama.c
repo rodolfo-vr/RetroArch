@@ -218,6 +218,9 @@ void menu_retrorama_render(void)
    rr_decided = true;
    if (!retrorama_root(root, sizeof(root)))
       return;
+   /* Started into the menu: an order still lying there is from an earlier run. */
+   if (!(runloop_get_flags() & RUNLOOP_FLAG_CORE_RUNNING))
+      retrorama_challenge_order_cancel();
    /* Not over a game, and not when the app only comes back from one. */
    rr_open(     (runloop_get_flags() & RUNLOOP_FLAG_CORE_RUNNING)
              || retrorama_pick_skipped() ? RR_NONE : RR_PICK);

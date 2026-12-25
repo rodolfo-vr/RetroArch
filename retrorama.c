@@ -14,6 +14,7 @@
 #include <time.h>
 
 #include <compat/strl.h>
+#include <features/features_cpu.h>
 #include <file/file_path.h>
 #include <lists/dir_list.h>
 #include <lists/string_list.h>
@@ -171,16 +172,35 @@ void retrorama_challenge_set(const char *id)
 const char *retrorama_challenge(void) { return rr_challenge; }
 
 /* The order to start a challenge is a file: it survives the restart the app makes between some cores. */
+static retro_time_t rr_restart_at;
+
 bool retrorama_challenge_order(const char *id)
 {
    char path[PATH_MAX_LENGTH];
+   rr_restart_at = 0;
    return rr_safe(id) && rr_path(path, sizeof(path), "start.txt", NULL) && rr_write(path, id, strlen(id));
+}
+
+/* The app is about to start itself anew. This process has taken the order already: put it back for
+ * the next one, and leave it alone until the end comes, which takes a moment. */
+void retrorama_challenge_restart(void)
+{
+   if (*rr_challenge && retrorama_challenge_order(rr_challenge))
+      rr_restart_at = cpu_features_get_time_usec();
 }
 
 static void rr_order_read(void)
 {
    char path[PATH_MAX_LENGTH];
    char *buf;
+   if (rr_restart_at)
+   {
+      if (cpu_features_get_time_usec() - rr_restart_at < 15000000)
+         return;
+      /* the restart was refused: nobody waits for this order any more */
+      rr_restart_at = 0;
+      retrorama_challenge_order_cancel();
+   }
    if (     !rr_path(path, sizeof(path), "start.txt", NULL)
          || !(buf = rr_read(path, NULL)))
       return;

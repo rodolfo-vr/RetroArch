@@ -1475,9 +1475,7 @@ static dylib_t load_dynamic_core(const char *path, char *s,
          snprintf(args, sizeof(args), "-L \"%s\"", path);
       RARCH_LOG("[Core] A core left state behind; restarting the app for: %s\n", args);
 #ifdef HAVE_CHEEVOS
-      /* The order was taken when the paths were set, by the process that ends here. */
-      if (*retrorama_challenge())
-         retrorama_challenge_order(retrorama_challenge());
+      retrorama_challenge_restart();
 #endif
       if (uwp_request_restart(args))
          return NULL;
