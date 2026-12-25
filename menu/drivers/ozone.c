@@ -42,6 +42,7 @@
 #include "../menu_str.h"
 #include "../menu_screensaver.h"
 #include "ozone_color_themes.h"
+#include "../menu_system_style.h"
 
 #include "../../msg_hash_lbl_str.h"
 #include "../../gfx/gfx_animation.h"
@@ -605,6 +606,17 @@ struct ozone_handle
    gfx_surface_t *tab_textures[OZONE_TAB_TEXTURE_LAST];
    uintptr_t header_icon;
    unsigned header_retired; /* gfx_surface_retired() it was taken at */
+
+   /* Theme "kino". Surfaces and wanted values are the main thread's; the
+    * shown colour and the picture's opacity are the frame's. */
+   gfx_surface_t *kino_base;
+   gfx_surface_t *kino_art;
+   retro_time_t kino_time;
+   float kino_target[3];
+   float kino_color[3];
+   float kino_art_alpha;
+   char kino_art_want[24];
+   char kino_art_shown[24];
 
    size_t categories_selection_ptr; /* active tab id  */
    size_t categories_active_idx_old;
@@ -1604,6 +1616,52 @@ static ozone_theme_t ozone_theme_solarized_light = {
    "solarized_light"                                     /* name */
 };
 
+/* Kino: a light per system behind the lists. The selection colours are
+ * written each frame from the system's colour, see ozone_kino_frame(). */
+static const float ozone_sidebar_background_kino[16]            =
+      COLOR_HEX_TO_FLOAT(0x000000, 0.26f);
+static const float ozone_background_libretro_running_kino[16]   =
+      COLOR_HEX_TO_FLOAT(0x0A0C18, 1.0f);
+
+static ozone_theme_t ozone_theme_kino = {
+   /* Background color */
+   COLOR_HEX_TO_FLOAT(0x0A0C18, 1.0f),                   /* background */
+   ozone_background_libretro_running_kino,          /* background_libretro_running */
+
+   /* Float colors for quads and icons */
+   COLOR_HEX_TO_FLOAT(0x000000, 0.0f),                   /* header_footer_separator */
+   COLOR_HEX_TO_FLOAT(0xFFFFFF, 1.0f),                   /* text */
+   COLOR_HEX_TO_FLOAT(0x3F5BE0, 1.0f),                   /* selection */
+   COLOR_HEX_TO_FLOAT(0x9FB0FF, 1.0f),                   /* selection_border */
+   COLOR_HEX_TO_FLOAT(0xFFFFFF, 0.10f),                  /* entries_border */
+   COLOR_HEX_TO_FLOAT(0xFFFFFF, 1.0f),                   /* entries_icon */
+   COLOR_HEX_TO_FLOAT(0xFFFFFF, 1.0f),                   /* text_selected */
+   COLOR_HEX_TO_FLOAT(0x171B30, 1.0f),                   /* message_background */
+
+   /* RGBA colors for text */
+   0xF3F5FCFF,                                           /* text_rgba */
+   0xD3D8E8FF,                                           /* text_sidebar_rgba */
+   0xFFFFFFFF,                                           /* text_selected_rgba */
+   0xAEB6CCFF,                                           /* text_sublabel_rgba */
+
+   /* Screensaver 'tint' (RGB24) */
+   0xFFFFFF,                                             /* screensaver_tint */
+
+   /* Sidebar color */
+   ozone_sidebar_background_kino,                   /* sidebar_background */
+   ozone_sidebar_background_kino,                   /* sidebar_top_gradient */
+   ozone_sidebar_background_kino,                   /* sidebar_bottom_gradient */
+
+   /* Fancy cursor colors */
+   ozone_border_gray,                                    /* cursor_border_0 */
+   ozone_border_gray,                                    /* cursor_border_1 */
+
+   {0},                                                  /* textures */
+
+   /* No theme assets */
+   NULL,                                                 /* name */
+};
+
 static ozone_theme_t ozone_theme_gray_dark = {
    /* Background color */
    COLOR_HEX_TO_FLOAT(0x101010, 1.0f),                   /* background */
@@ -2000,7 +2058,7 @@ static void ozone_set_background_running_opacity(
 
    /* Set sidebar background to half opacity if transparent —
     * now mutates instance copies, not the const theme arrays */
-   if (ozone->sidebar_background[3] > 0)
+   if (ozone->sidebar_background[3] > 0 && ozone->theme != &ozone_theme_kino)
    {
       gfx_display_set_alpha(ozone->sidebar_top_gradient, 0.5f);
       gfx_display_set_alpha(ozone->sidebar_background, 0.5f);
@@ -3493,6 +3551,51 @@ static void ozone_draw_cursor_fallback(
          NULL);
 }
 
+static gfx_thumbnail_shadow_t ozone_kino_shadow = {
+   {0}, 0.45f, {6.0f, 8.0f}, GFX_THUMBNAIL_SHADOW_DROP
+};
+
+static INLINE bool ozone_is_kino(const ozone_handle_t *ozone)
+{
+   return ozone->theme == &ozone_theme_kino;
+}
+
+/* A bar of light in the system's colour, with a bright edge on the left */
+static void ozone_draw_cursor_kino(
+      ozone_handle_t *ozone,
+      gfx_display_t *p_disp,
+      void *userdata,
+      unsigned video_dims,
+      int x_offset,
+      unsigned width,
+      unsigned height,
+      int y,
+      float alpha)
+{
+   float fill[16];
+   float edge[16];
+   int i;
+   int x        = x_offset - ozone->dimensions.spacer_5px;
+   unsigned bar = ozone->dimensions.spacer_5px + ozone->dimensions.spacer_1px;
+
+   for (i = 0; i < 4; i++)
+   {
+      fill[i * 4 + 0] = ozone->kino_color[0];
+      fill[i * 4 + 1] = ozone->kino_color[1];
+      fill[i * 4 + 2] = ozone->kino_color[2];
+      fill[i * 4 + 3] = alpha * ((i & 1) ? 0.16f : 0.78f);
+      edge[i * 4 + 0] = ozone->kino_color[0] * 0.35f + 0.65f;
+      edge[i * 4 + 1] = ozone->kino_color[1] * 0.35f + 0.65f;
+      edge[i * 4 + 2] = ozone->kino_color[2] * 0.35f + 0.65f;
+      edge[i * 4 + 3] = alpha;
+   }
+   gfx_display_draw_quad(p_disp, userdata, video_dims, x, y,
+         VIDEO_SCALE_PACK(width + ozone->dimensions.spacer_5px * 2, height),
+         video_dims, fill, NULL);
+   gfx_display_draw_quad(p_disp, userdata, video_dims, x, y,
+         VIDEO_SCALE_PACK(bar, height), video_dims, edge, NULL);
+}
+
 static void ozone_draw_cursor(
       ozone_handle_t *ozone,
       gfx_display_t *p_disp,
@@ -3513,6 +3616,12 @@ static void ozone_draw_cursor(
       ozone_apply_cursor_wiggle_offset(ozone, &new_x, &new_y);
 
    /* Draw the cursor */
+   if (ozone_is_kino(ozone))
+   {
+      ozone_draw_cursor_kino(ozone, p_disp, userdata, video_dims,
+            new_x, width, height, new_y, alpha);
+      return;
+   }
    /* The slice needs the theme's cursor texture: until it is up (a
     * theme just switched to, a decode in flight) draw the quads */
    if (     (ozone->theme->name)
@@ -5332,6 +5441,20 @@ static size_t ozone_list_get_size(void *data, enum menu_list_type type)
    return 0;
 }
 
+static int ozone_kino_order_cmp(const void *a_, const void *b_)
+{
+   const struct item_file *a    = (const struct item_file*)a_;
+   const struct item_file *b    = (const struct item_file*)b_;
+   const menu_system_style_t *x = menu_system_style_find(a->path);
+   const menu_system_style_t *y = menu_system_style_find(b->path);
+   int ox                       = x ? x->order : 300;
+   int oy                       = y ? y->order : 300;
+   if (ox != oy)
+      return ox < oy ? -1 : 1;
+   return strcasecmp(a->alt ? a->alt : (a->path ? a->path : ""),
+                     b->alt ? b->alt : (b->path ? b->path : ""));
+}
+
 static void ozone_init_horizontal_list(ozone_handle_t *ozone, settings_t *settings)
 {
    size_t i, list_size;
@@ -5416,6 +5539,20 @@ static void ozone_init_horizontal_list(ozone_handle_t *ozone, settings_t *settin
          && ozone_sort_after_truncate
          && (list_size > 0))
       file_list_sort_on_alt(&ozone->horizontal_list);
+
+   if (menu_system_style_active() && list_size > 0)
+   {
+      menu_system_style_load();
+      for (i = 0; i < list_size; i++)
+      {
+         const menu_system_style_t *style = menu_system_style_find(
+               ozone->horizontal_list.list[i].path);
+         if (style)
+            file_list_set_alt_at_offset(&ozone->horizontal_list, i, style->name);
+      }
+      qsort(ozone->horizontal_list.list, list_size,
+            sizeof(ozone->horizontal_list.list[0]), ozone_kino_order_cmp);
+   }
 }
 
 static void ozone_context_destroy_horizontal_list(ozone_handle_t *ozone)
@@ -6331,7 +6468,8 @@ static void ozone_draw_entries(
 
       if (alpha != last_border_alpha)
       {
-         gfx_display_set_alpha(ozone->theme_dynamic.entries_border, alpha);
+         gfx_display_set_alpha(ozone->theme_dynamic.entries_border,
+               ozone_is_kino(ozone) ? alpha * 0.07f : alpha);
          gfx_display_set_alpha(ozone->theme_dynamic.entries_checkmark, alpha);
          last_border_alpha = alpha;
       }
@@ -7105,7 +7243,7 @@ static void ozone_draw_thumbnail_bar(
             right_thumbnail_alignment,
             1.0f,
             1.0f,
-            NULL);
+            ozone_is_kino(ozone) ? &ozone_kino_shadow : NULL);
       ozone->flags &= ~OZONE_FLAG_NO_THUMBNAIL_AVAILABLE;
    }
    /* > If we have neither a right thumbnail nor
@@ -7214,7 +7352,7 @@ static void ozone_draw_thumbnail_bar(
             left_thumbnail_alignment,
             left_thumbnail_alpha,
             1.0f,
-            NULL);
+            ozone_is_kino(ozone) ? &ozone_kino_shadow : NULL);
       ozone->flags &= ~OZONE_FLAG_NO_THUMBNAIL_AVAILABLE;
    }
 
@@ -7243,8 +7381,10 @@ static void ozone_draw_thumbnail_bar(
             menu_ticker_type                 = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
       bool show_entry_idx                    = ((video_info->menu.flags & VIDEO_MENU_FLAG_PLAYLIST_SHOW_ENTRY_IDX) ? true : false);
       bool show_entry_core                   = (!(ozone->flags & OZONE_FLAG_IS_DB_MANAGER_LIST));
-      bool show_entry_playtime               = (!(ozone->flags & OZONE_FLAG_IS_DB_MANAGER_LIST));
-      bool show_entry_last_played            = (!(ozone->flags & OZONE_FLAG_IS_DB_MANAGER_LIST));
+      bool show_entry_playtime               = (!(ozone->flags & OZONE_FLAG_IS_DB_MANAGER_LIST))
+            && (video_info->menu.flags & VIDEO_MENU_FLAG_CONTENT_RUNTIME_LOG);
+      bool show_entry_last_played            = (!(ozone->flags & OZONE_FLAG_IS_DB_MANAGER_LIST))
+            && (video_info->menu.flags & VIDEO_MENU_FLAG_CONTENT_RUNTIME_LOG);
       unsigned y                             = (unsigned)bottom_row_y_position;
       unsigned separator_padding             = ozone->dimensions.sidebar_entry_icon_padding * 2;
       unsigned column_x                      = x_position + separator_padding;
@@ -7290,7 +7430,8 @@ static void ozone_draw_thumbnail_bar(
       /* Content metadata */
 
       /* Separator */
-      gfx_display_set_alpha(ozone->theme_dynamic.entries_border, metadata_alpha);
+      gfx_display_set_alpha(ozone->theme_dynamic.entries_border,
+            ozone_is_kino(ozone) ? metadata_alpha * 0.16f : metadata_alpha);
 
       gfx_display_draw_quad(
             p_disp,
@@ -10683,6 +10824,68 @@ static void ozone_thumbnails_reload(ozone_handle_t *ozone)
    gfx_thumbnail_park_requests(false);
 }
 
+static void ozone_kino_context_reset(ozone_handle_t *ozone, bool supports_rgba)
+{
+   char path[PATH_MAX_LENGTH];
+
+   ozone->kino_art_shown[0] = '\0';
+   ozone->kino_art_alpha    = 0.0f;
+   if (ozone->theme != &ozone_theme_kino)
+      return;
+   menu_system_style_load();
+   menu_system_style_path(path, sizeof(path), "base.png");
+   gfx_surface_submit_file(gfx_surface_still(&ozone->kino_base,
+         TEXTURE_FILTER_LINEAR), path, supports_rgba);
+}
+
+static void ozone_kino_context_destroy(ozone_handle_t *ozone)
+{
+   gfx_surface_free(ozone->kino_base);
+   gfx_surface_free(ozone->kino_art);
+   ozone->kino_base         = NULL;
+   ozone->kino_art          = NULL;
+   ozone->kino_art_shown[0] = '\0';
+}
+
+/* Main thread, each frame: which system is looked at, and its picture.
+ * The frame fades the old picture out; then it is replaced here. */
+static void ozone_kino_render(ozone_handle_t *ozone)
+{
+   const menu_system_style_t *style = NULL;
+
+   if (ozone->theme != &ozone_theme_kino)
+      return;
+   if (!ozone->kino_base)
+      ozone_kino_context_reset(ozone, gfx_surface_wants_rgba());
+
+   if (     ozone->categories_selection_ptr > ozone->system_tab_end
+         && ozone->categories_selection_ptr - ozone->system_tab_end - 1
+               < ozone->horizontal_list.size)
+      style = menu_system_style_find(ozone->horizontal_list.list[
+            ozone->categories_selection_ptr - ozone->system_tab_end - 1].path);
+
+   ozone->kino_target[0] = style ? style->color[0] : MENU_SYSTEM_STYLE_DEFAULT_R;
+   ozone->kino_target[1] = style ? style->color[1] : MENU_SYSTEM_STYLE_DEFAULT_G;
+   ozone->kino_target[2] = style ? style->color[2] : MENU_SYSTEM_STYLE_DEFAULT_B;
+   strlcpy(ozone->kino_art_want, (style && *style->art) ? style->art : "own",
+         sizeof(ozone->kino_art_want));
+
+   if (     !string_is_equal(ozone->kino_art_want, ozone->kino_art_shown)
+         && (ozone->kino_art_alpha <= 0.01f || !GFX_SURFACE_HANDLE(ozone->kino_art)))
+   {
+      char file[64];
+      char path[PATH_MAX_LENGTH];
+      gfx_surface_free(ozone->kino_art);
+      ozone->kino_art = NULL;
+      snprintf(file, sizeof(file), "art/%s.png", ozone->kino_art_want);
+      menu_system_style_path(path, sizeof(path), file);
+      gfx_surface_submit_path(gfx_surface_still(&ozone->kino_art,
+            TEXTURE_FILTER_LINEAR), path, gfx_surface_wants_rgba());
+      strlcpy(ozone->kino_art_shown, ozone->kino_art_want,
+            sizeof(ozone->kino_art_shown));
+   }
+}
+
 static void ozone_context_reset(void *data, bool is_threaded)
 {
    ozone_handle_t *ozone      = (ozone_handle_t*) data;
@@ -10717,6 +10920,8 @@ static void ozone_context_reset(void *data, bool is_threaded)
       ozone_load_theme_textures(ozone, ozone->theme);
 
       /* Icons textures init */
+      ozone_kino_context_reset(ozone, supports_rgba);
+
       gfx_surface_submit_named(ozone->icons_textures,
             OZONE_ENTRIES_ICONS_TEXTURE_LAST, gfx_display_texture_filter(),
             ozone_entries_icon_path, ozone, supports_rgba);
@@ -10835,6 +11040,7 @@ static void ozone_context_destroy(void *data)
 
    ozone_unload_theme_textures(ozone);
    ozone_free_context_textures(ozone);
+   ozone_kino_context_destroy(ozone);
 
    /* Thumbnails */
    if (runloop_is_content_switching())
@@ -11677,6 +11883,7 @@ static void ozone_render(void *data,
 
    ozone->cursor_fade_started = false;
    GFX_ANIMATION_CLEAR_ACTIVE(p_anim);
+   ozone_kino_render(ozone);
 
    /* The frame's thumbnail requests go out together */
    gfx_thumbnail_flush_requests();
@@ -12879,6 +13086,76 @@ static void ozone_messagebox_fadeout_cb(void *userdata)
    ozone->flags                 &= ~OZONE_FLAG_SHOULD_DRAW_MSGBOX;
 }
 
+/* Background of the theme "kino": the light picture in the colour of the
+ * system, and the system's controller large and faint. Over a running
+ * game only a dark veil, so the game stays visible. */
+static void ozone_kino_frame(ozone_handle_t *ozone, gfx_display_t *p_disp,
+      void *userdata, unsigned video_dims, bool libretro_running,
+      float opacity, math_matrix_4x4 *mymat)
+{
+   float col[16];
+   int i;
+   retro_time_t now    = cpu_features_get_time_usec();
+   float dt            = (float)(now - ozone->kino_time) / 1000000.0f;
+   float k             = (dt > 0.2f || dt < 0.0f) ? 1.0f : 1.0f - expf(-dt * 9.0f);
+   unsigned width      = VIDEO_SCALE_W(video_dims);
+   unsigned height     = VIDEO_SCALE_H(video_dims);
+   uintptr_t base      = GFX_SURFACE_HANDLE(ozone->kino_base);
+   uintptr_t art       = GFX_SURFACE_HANDLE(ozone->kino_art);
+   float alpha         = ozone->animations.alpha;
+   bool art_wanted     = art && string_is_equal(ozone->kino_art_want,
+         ozone->kino_art_shown);
+
+   ozone->kino_time    = now;
+   for (i = 0; i < 3; i++)
+      ozone->kino_color[i] += (ozone->kino_target[i] - ozone->kino_color[i]) * k;
+   ozone->kino_art_alpha   += ((art_wanted ? 1.0f : 0.0f)
+         - ozone->kino_art_alpha) * k;
+
+   if (libretro_running || !base)
+   {
+      for (i = 0; i < 4; i++)
+      {
+         col[i * 4 + 0] = 0.018f + ozone->kino_color[0] * 0.07f;
+         col[i * 4 + 1] = 0.020f + ozone->kino_color[1] * 0.07f;
+         col[i * 4 + 2] = 0.040f + ozone->kino_color[2] * 0.07f;
+         col[i * 4 + 3] = alpha * (libretro_running ? opacity : 1.0f);
+      }
+      gfx_display_draw_quad(p_disp, userdata, video_dims, 0, 0,
+            video_dims, video_dims, col, NULL);
+      if (libretro_running)
+         return;
+   }
+   if (base)
+   {
+      for (i = 0; i < 4; i++)
+      {
+         /* a little of the night blue in every colour keeps the dark
+          * parts from turning brown */
+         col[i * 4 + 0] = ozone->kino_color[0] * 0.86f + 0.035f;
+         col[i * 4 + 1] = ozone->kino_color[1] * 0.86f + 0.045f;
+         col[i * 4 + 2] = ozone->kino_color[2] * 0.86f + 0.110f;
+         col[i * 4 + 3] = alpha;
+      }
+      gfx_display_blend_begin(p_disp->dispctx, userdata);
+      ozone_draw_icon(p_disp, userdata, video_dims, width, height, base,
+            0, 0, 0.0f, 1.0f, col, mymat);
+      gfx_display_blend_end(p_disp->dispctx, userdata);
+   }
+   if (art && ozone->kino_art_alpha > 0.01f)
+   {
+      unsigned size = height * 60 / 100;
+      float x       = (float)width - ozone->animations.thumbnail_bar_position
+            - (float)size * 1.02f;
+      for (i = 0; i < 16; i++)
+         col[i] = ((i & 3) == 3) ? alpha * ozone->kino_art_alpha * 0.085f : 1.0f;
+      gfx_display_blend_begin(p_disp->dispctx, userdata);
+      ozone_draw_icon(p_disp, userdata, video_dims, size, size, art,
+            x, (float)height * 0.31f, 0.0f, 1.0f, col, mymat);
+      gfx_display_blend_end(p_disp->dispctx, userdata);
+   }
+}
+
 static void ozone_frame(void *data, video_frame_info_t *video_info)
 {
    math_matrix_4x4 mymat                  = {{ 0.0f }};
@@ -13068,6 +13345,17 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
             NULL);
    }
 
+   if (ozone->theme == &ozone_theme_kino)
+   {
+      /* the picture needs the matrix the lists get below */
+      if (dispctx && !dispctx->handles_transform)
+         gfx_display_rotate_z(p_disp, &mymat, 1.0f, 0.0f, userdata);
+      ozone_kino_frame(ozone, p_disp, userdata,
+            VIDEO_SCALE_PACK(video_width, video_height),
+            libretro_running, menu_framebuffer_opacity, &mymat);
+   }
+   else
+   {
    /* Background (Always use running background due to overlays) */
    if (menu_framebuffer_opacity < 1.0f)
    {
@@ -13095,6 +13383,7 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
          VIDEO_SCALE_PACK(video_width, video_height),
          background_color,
          NULL);
+   }
 
    if (dispctx && !dispctx->handles_transform)
    {

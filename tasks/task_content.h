@@ -77,6 +77,9 @@ bool task_push_start_dummy_core(content_ctx_info_t *content_info);
  * load or unload, or the driver rebuild - work no slicing can shorten
  * (the slow-handler watchdog does not count it).  The close's wait
  * for a state task is not one: it only polls. */
+/* A content load is on its way, from the menu's press to the end of its
+ * last stage. Main thread. */
+bool task_content_is_loading(void);
 bool task_content_is_load_stage(const retro_task_t *task);
 
 /* Tells the caller waiting on content_state_t's load_notify, once the

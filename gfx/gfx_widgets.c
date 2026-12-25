@@ -51,6 +51,7 @@
 #include "gfx_surface.h"
 
 #define BASE_FONT_SIZE      32.0f
+#define TITLE_FONT_SIZE     60.0f
 #define MSG_QUEUE_FONT_SIZE 20.0f
 
 static dispgfx_widget_t dispwidget_st = {0};
@@ -1240,6 +1241,9 @@ static void gfx_widgets_layout(
       gfx_widgets_font_init(p_disp, p_dispwidget,
             &p_dispwidget->gfx_widget_fonts.bold,
             is_threaded, p_dispwidget->ozone_bold_font_path, BASE_FONT_SIZE);
+      gfx_widgets_font_init(p_disp, p_dispwidget,
+            &p_dispwidget->gfx_widget_fonts.title,
+            is_threaded, p_dispwidget->ozone_bold_font_path, TITLE_FONT_SIZE);
 
       /* Create msg_queue font */
       {
@@ -1273,6 +1277,9 @@ static void gfx_widgets_layout(
       gfx_widgets_font_init(p_disp, p_dispwidget,
             &p_dispwidget->gfx_widget_fonts.bold,
             is_threaded, font_path, BASE_FONT_SIZE);
+      gfx_widgets_font_init(p_disp, p_dispwidget,
+            &p_dispwidget->gfx_widget_fonts.title,
+            is_threaded, font_path, TITLE_FONT_SIZE);
       gfx_widgets_font_init(p_disp, p_dispwidget,
             &p_dispwidget->gfx_widget_fonts.msg_queue,
             is_threaded, font_path, MSG_QUEUE_FONT_SIZE);
@@ -2072,13 +2079,17 @@ static void gfx_widgets_frame_state(void *data)
          &p_dispwidget->gfx_widget_fonts.regular.raster_block);
    font_driver_bind_block(p_dispwidget->gfx_widget_fonts.bold.font,
          &p_dispwidget->gfx_widget_fonts.bold.raster_block);
+   font_driver_bind_block(p_dispwidget->gfx_widget_fonts.title.font,
+         &p_dispwidget->gfx_widget_fonts.title.raster_block);
    font_driver_bind_block(p_dispwidget->gfx_widget_fonts.msg_queue.font,
          &p_dispwidget->gfx_widget_fonts.msg_queue.raster_block);
 
    p_dispwidget->gfx_widget_fonts.regular.raster_block.carr.coords.vertices   = 0;
    p_dispwidget->gfx_widget_fonts.regular.usage_count                         = 0;
    p_dispwidget->gfx_widget_fonts.bold.raster_block.carr.coords.vertices      = 0;
+   p_dispwidget->gfx_widget_fonts.title.raster_block.carr.coords.vertices      = 0;
    p_dispwidget->gfx_widget_fonts.bold.usage_count                            = 0;
+   p_dispwidget->gfx_widget_fonts.title.usage_count                            = 0;
    p_dispwidget->gfx_widget_fonts.msg_queue.raster_block.carr.coords.vertices = 0;
    p_dispwidget->gfx_widget_fonts.msg_queue.usage_count                       = 0;
 
@@ -2341,13 +2352,17 @@ static void gfx_widgets_frame_state(void *data)
    gfx_widgets_flush_text(video_info->dims,
          &p_dispwidget->gfx_widget_fonts.bold);
    gfx_widgets_flush_text(video_info->dims,
+         &p_dispwidget->gfx_widget_fonts.title);
+   gfx_widgets_flush_text(video_info->dims,
          &p_dispwidget->gfx_widget_fonts.msg_queue);
 
    /* Unbind fonts */
    font_driver_bind_block(p_dispwidget->gfx_widget_fonts.regular.font, NULL);
    font_driver_bind_block(p_dispwidget->gfx_widget_fonts.bold.font, NULL);
+   font_driver_bind_block(p_dispwidget->gfx_widget_fonts.title.font, NULL);
    font_driver_bind_block(p_dispwidget->gfx_widget_fonts.msg_queue.font, NULL);
 
+   gfx_display_flush_batch(p_disp);
    if (video_st->current_video && video_st->current_video->set_viewport)
       video_st->current_video->set_viewport(
             video_st->data, video_info->dims, false, true);
@@ -2428,6 +2443,8 @@ static void gfx_widgets_free(dispgfx_widget_t *p_dispwidget)
          &p_dispwidget->gfx_widget_fonts.regular.raster_block.carr);
    video_coord_array_free(
          &p_dispwidget->gfx_widget_fonts.bold.raster_block.carr);
+   video_coord_array_free(
+         &p_dispwidget->gfx_widget_fonts.title.raster_block.carr);
    video_coord_array_free(
          &p_dispwidget->gfx_widget_fonts.msg_queue.raster_block.carr);
 }
@@ -2752,6 +2769,7 @@ static void gfx_widgets_context_destroy(dispgfx_widget_t *p_dispwidget)
    /* Fonts */
    gfx_widgets_font_free(&p_dispwidget->gfx_widget_fonts.regular);
    gfx_widgets_font_free(&p_dispwidget->gfx_widget_fonts.bold);
+   gfx_widgets_font_free(&p_dispwidget->gfx_widget_fonts.title);
    gfx_widgets_font_free(&p_dispwidget->gfx_widget_fonts.msg_queue);
 }
 
@@ -2812,6 +2830,7 @@ static void gfx_widgets_teardown(dispgfx_widget_t *p_dispwidget,
    {
       gfx_widgets_font_retire(&p_dispwidget->gfx_widget_fonts.regular);
       gfx_widgets_font_retire(&p_dispwidget->gfx_widget_fonts.bold);
+      gfx_widgets_font_retire(&p_dispwidget->gfx_widget_fonts.title);
       gfx_widgets_font_retire(&p_dispwidget->gfx_widget_fonts.msg_queue);
    }
    gfx_animation_widgets_own(false);

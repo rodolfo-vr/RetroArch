@@ -68,6 +68,7 @@
 
 #ifdef HAVE_MENU
 #include "../menu/menu_driver.h"
+#include "../menu/menu_system_style.h"
 #endif
 
 #ifdef HAVE_GFX_WIDGETS
@@ -2332,6 +2333,11 @@ static void content_load_step(struct content_load_job *job,
    switch (job->stage)
    {
       case CONTENT_LOAD_STAGE_DEINIT:
+#if defined(HAVE_GFX_WIDGETS)
+         /* The loading screen first, or it would freeze half faded in */
+         if (job->staged && gfx_widget_load_content_covering())
+            break;
+#endif
          if (!content_load_stage_deinit(job))
          {
             job->stage = (job->staged && runloop_core_preload_begin())
@@ -2440,6 +2446,12 @@ static void content_load_task_callback(retro_task_t *task,
       }
 }
 
+bool task_content_is_loading(void)
+{
+   return content_load_job.stage != CONTENT_LOAD_STAGE_NONE
+      || (content_state_get_ptr()->flags & CONTENT_ST_FLAG_DEFERRED_LOAD_PENDING);
+}
+
 bool task_content_is_load_stage(const retro_task_t *task)
 {
    return task && task->handler == content_load_task_handler
@@ -2520,6 +2532,14 @@ static bool content_load(content_ctx_info_t *info,
          return false;
       }
       runloop_state_get_ptr()->content_switching = true;
+#if defined(HAVE_GFX_WIDGETS) && defined(HAVE_MENU)
+      if (     menu_system_style_active()
+            && !content_load_animation_showing
+            && gfx_widgets_ready()
+            && config_get_ptr()->bools.menu_show_load_content_animation)
+         content_load_animation_showing =
+               gfx_widget_start_load_content_animation();
+#endif
       return true;
    }
 
@@ -3403,6 +3423,9 @@ static bool task_content_defer_menu_load(content_state_t *p_content,
             && gfx_widgets_ready())
       {
          gfx_widget_set_load_content_progress(-1);
+         /* The pending mark first: a loading screen comes up only for a
+          * load on its way. Taken back below if the push fails. */
+         p_content->flags |= CONTENT_ST_FLAG_DEFERRED_LOAD_PENDING;
          if (gfx_widget_start_load_content_animation())
             d->showed_animation = true;
       }
@@ -3419,6 +3442,7 @@ static bool task_content_defer_menu_load(content_state_t *p_content,
 #endif
          d))
    {
+      p_content->flags &= ~CONTENT_ST_FLAG_DEFERRED_LOAD_PENDING;
       free(d->core_path);
       free(d->fullpath);
       free(d);
