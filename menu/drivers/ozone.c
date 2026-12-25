@@ -44,6 +44,9 @@
 #include "ozone_color_themes.h"
 #include "../menu_system_style.h"
 #include "../menu_game_info.h"
+#ifdef HAVE_CHEEVOS
+#include "../menu_retrorama.h"
+#endif
 
 #include "../../msg_hash_lbl_str.h"
 #include "../../gfx/gfx_animation.h"
@@ -8472,6 +8475,25 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
          v.alpha      = ozone->animations.fullscreen_thumbnail_alpha;
          v.matrix     = NULL;
          menu_game_info_draw(&v);
+#ifdef HAVE_CHEEVOS
+         if (menu_goals_available())
+         {
+            math_matrix_4x4 mymat;
+            menu_retrorama_view_t rv;
+            rv.p_disp     = p_disp;
+            rv.userdata   = userdata;
+            rv.mymat      = &mymat;
+            rv.font_title = &ozone->fonts.title;
+            rv.font_text  = &ozone->fonts.entries_label;
+            rv.font_small = &ozone->fonts.entries_sublabel;
+            rv.video_dims = video_dims;
+            gfx_display_rotate_z(p_disp, &mymat, 1.0f, 0.0f, userdata);
+            menu_goals_draw(&rv, v.alpha,
+                    ((uint32_t)((v.color[0] * 0.55f + 0.45f) * 255.0f) << 16)
+                  | ((uint32_t)((v.color[1] * 0.55f + 0.45f) * 255.0f) << 8)
+                  |  (uint32_t)((v.color[2] * 0.55f + 0.45f) * 255.0f));
+         }
+#endif
          font_flush(video_dims, &ozone->fonts.entries_label);
          font_flush(video_dims, &ozone->fonts.entries_sublabel);
          return;
@@ -10102,6 +10124,14 @@ static int ozone_menu_entry_action(
    settings_t *settings        = config_get_ptr();
    menu_entry_t *entry_ptr     = entry;
    size_t selection            = i;
+#ifdef HAVE_CHEEVOS
+   if (     ozone_is_kino(ozone) && action != MENU_ACTION_NOOP
+         && (  (ozone->game_info && menu_goals_action(action))
+            || menu_retrorama_action(action, !(ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+                  && ozone->categories_selection_ptr == 0)))
+      action = MENU_ACTION_NOOP;
+   {
+#endif
    /* Process input action */
    enum menu_action new_action = ozone_parse_menu_entry_action(ozone,
          settings->bools.menu_navigation_wraparound_enable,
@@ -10129,6 +10159,9 @@ static int ozone_menu_entry_action(
          entry_ptr,
          new_selection,
          new_action);
+#ifdef HAVE_CHEEVOS
+   }
+#endif
 }
 
 static void ozone_menu_animation_update_time(
@@ -10876,6 +10909,9 @@ static void ozone_kino_context_reset(ozone_handle_t *ozone, bool supports_rgba)
 
 static void ozone_kino_context_destroy(ozone_handle_t *ozone)
 {
+#ifdef HAVE_CHEEVOS
+   menu_retrorama_context_destroy();
+#endif
    gfx_surface_free(ozone->kino_base);
    gfx_surface_free(ozone->kino_art);
    ozone->kino_base         = NULL;
@@ -10900,6 +10936,9 @@ static void ozone_game_info_render(ozone_handle_t *ozone)
       {
          ozone->game_info = false;
          menu_game_info_reset();
+#ifdef HAVE_CHEEVOS
+         menu_goals_reset();
+#endif
       }
       return;
    }
@@ -10921,6 +10960,13 @@ static void ozone_game_info_render(ozone_handle_t *ozone)
    if (entry)
    {
       menu_game_info_select(entry->db_name, entry->path);
+#ifdef HAVE_CHEEVOS
+      {
+         char stem[256];
+         menu_game_info_stem(stem, sizeof(stem), entry->path);
+         menu_goals_select(entry->db_name, stem, entry->path, entry->core_path, entry->label);
+      }
+#endif
       ozone->game_info_left = strstr(menu_st->thumbnail_path_data->left_path,
             "Named_Boxarts") != NULL;
       ozone->game_info      = true;
@@ -11967,6 +12013,10 @@ static void ozone_render(void *data,
    GFX_ANIMATION_CLEAR_ACTIVE(p_anim);
    ozone_kino_render(ozone);
    ozone_game_info_render(ozone);
+#ifdef HAVE_CHEEVOS
+   if (ozone_is_kino(ozone))
+      menu_retrorama_render();
+#endif
 
    /* The frame's thumbnail requests go out together */
    gfx_thumbnail_flush_requests();
@@ -13600,6 +13650,28 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
          userdata,
          video_info->disp_userdata,
          VIDEO_SCALE_PACK(video_width, video_height));
+
+#ifdef HAVE_CHEEVOS
+   /* Who plays: over everything but the keyboard */
+   if (ozone_is_kino(ozone))
+   {
+         menu_retrorama_view_t rv;
+         rv.p_disp     = p_disp;
+         rv.userdata   = userdata;
+         rv.mymat      = &mymat;
+         rv.font_title = &ozone->fonts.title;
+         rv.font_text  = &ozone->fonts.entries_label;
+         rv.font_small = &ozone->fonts.entries_sublabel;
+         rv.video_dims = VIDEO_SCALE_PACK(video_width, video_height);
+         if (!libretro_running && !ozone->game_info)
+            menu_retrorama_draw_chip(&rv, (int)((float)video_width - 330.0f * (float)video_height / 1080.0f),
+                  (int)(8.0f * (float)video_height / 1080.0f), (int)(76.0f * (float)video_height / 1080.0f));
+         menu_retrorama_draw(&rv);
+         font_flush(rv.video_dims, &ozone->fonts.title);
+         font_flush(rv.video_dims, &ozone->fonts.entries_label);
+         font_flush(rv.video_dims, &ozone->fonts.entries_sublabel);
+   }
+#endif
 
    /* Message box & OSK - second layer of text */
    if (    (ozone->flags & OZONE_FLAG_SHOULD_DRAW_MSGBOX)

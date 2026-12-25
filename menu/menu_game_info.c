@@ -254,7 +254,7 @@ static bool gi_read(game_info_t *g, const char *stem)
 }
 
 /* The file's name without extension; of "set.zip#game.sfc" that is "set" */
-static void gi_stem(char *s, size_t len, const char *path)
+void menu_game_info_stem(char *s, size_t len, const char *path)
 {
    const char *p;
    const char *base = path;
@@ -414,7 +414,7 @@ void menu_game_info_select(const char *db_name, const char *content_path)
       db_name      = "";
       content_path = "";
    }
-   gi_stem(stem, sizeof(stem), content_path);
+   menu_game_info_stem(stem, sizeof(stem), content_path);
    snprintf(key, sizeof(key), "%s|%s", db_name, stem);
    if (string_is_equal(key, gi_key))
       return;

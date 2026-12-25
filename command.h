@@ -1277,6 +1277,8 @@ static const struct cmd_map map[] = {
    { "MENU_RIGHT", RETRO_DEVICE_ID_JOYPAD_RIGHT, "Menu: move right.", CMD_INFO_NO_TOOL },
    { "MENU_A", RETRO_DEVICE_ID_JOYPAD_A, "Menu: confirm (A).", CMD_INFO_NO_TOOL },
    { "MENU_B", RETRO_DEVICE_ID_JOYPAD_B, "Menu: back (B).", CMD_INFO_NO_TOOL },
+   { "MENU_X", RETRO_DEVICE_ID_JOYPAD_X, "Menu: search (X).", CMD_INFO_NO_TOOL },
+   { "MENU_Y", RETRO_DEVICE_ID_JOYPAD_Y, "Menu: scan (Y).", CMD_INFO_NO_TOOL },
    { "MENU_START", RETRO_DEVICE_ID_JOYPAD_START, "Menu: start (the page about a game, or reset a setting).", CMD_INFO_NO_TOOL },
 
    { "OVERLAY_NEXT", RARCH_OVERLAY_NEXT, "Switch to the next overlay.", CMD_INFO_NO_TOOL },

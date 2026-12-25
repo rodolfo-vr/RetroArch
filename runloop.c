@@ -130,6 +130,9 @@ bool android_get_vfs_authorized_locations(
 #include "runtime_file.h"
 #include "runloop.h"
 #include "resume_guard.h"
+#ifdef HAVE_CHEEVOS
+#include "retrorama.h"
+#endif
 #include "camera/camera_driver.h"
 #include "location_driver.h"
 #include "record/record_driver.h"
@@ -11673,6 +11676,10 @@ void runloop_path_set_redirect(settings_t *settings,
     * with the values from the config. */
    strlcpy(intermediate_savefile_dir, old_savefile_dir, sizeof(intermediate_savefile_dir));
    strlcpy(intermediate_savestate_dir, old_savestate_dir, sizeof(intermediate_savestate_dir));
+#ifdef HAVE_CHEEVOS
+   retrorama_redirect(intermediate_savefile_dir, sizeof(intermediate_savefile_dir),
+         intermediate_savestate_dir, sizeof(intermediate_savestate_dir));
+#endif
 
    /* Get content directory name, if per-content-directory
     * saves/states are enabled */

@@ -67,6 +67,9 @@
 
 #include "configuration.h"
 #include "file_path_special.h"
+#ifdef HAVE_CHEEVOS
+#include "retrorama.h"
+#endif
 
 #include "msg_hash.h"
 #include "paths.h"
@@ -409,6 +412,14 @@ size_t fill_pathname_application_special(char *s,
         char tmp_dir[DIR_MAX_LENGTH];
         settings_t *settings       = config_get_ptr();
         const char *dir_thumbnails = settings->paths.directory_thumbnails;
+#ifdef HAVE_CHEEVOS
+        /* our own badges lie with the achievements */
+        if (retrorama_path(s, len, "bilder", NULL) && path_is_directory(s))
+        {
+           _len = strlen(s);
+           break;
+        }
+#endif
         fill_pathname_join_special(tmp_dir, dir_thumbnails, "cheevos", sizeof(tmp_dir));
         _len = fill_pathname_join_special(s, tmp_dir, "badges", len);
       }
