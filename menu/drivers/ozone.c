@@ -13534,17 +13534,17 @@ static void ozone_kino_tiles_frame(ozone_handle_t *ozone, const menu_game_info_v
    float s        = (float)VIDEO_SCALE_H(v->video_dims) / 1080.0f;
    float t        = (float)(cpu_features_get_time_usec() - ozone->kino_rest_since) / 1000000.0f;
    float gap      = 16.0f * s;
-   float big      = 138.0f * s;
+   float high      = 138.0f * s;
    int num        = ozone->kino_tile_num;
    int rows       = num > 5 ? (num - 4) / 2 : 0;    /* the small ones, below the first five */
-   float small    = rows ? (h - 72.0f * s - 3.0f * (big + gap) - 10.0f * s) / rows - gap : 0.0f;
+   float low    = rows ? (h - 72.0f * s - 3.0f * (high + gap) - 10.0f * s) / rows - gap : 0.0f;
    float half     = (w - 72.0f * s - gap) * 0.5f;
    uint32_t alpha = (uint32_t)(v->alpha * 255.0f);
    menu_entry_t *entry = &ozone->draw_entry.entry;
    int i, j;
 
-   if (small > 92.0f * s)
-      small = 92.0f * s;
+   if (low > 92.0f * s)
+      low = 92.0f * s;
    for (i = 0; i < num; i++)
    {
       const font_data_impl_t *font;
@@ -13555,11 +13555,11 @@ static void ozone_kino_tiles_frame(ozone_handle_t *ozone, const menu_game_info_v
       bool on        = ozone->kino_tile[i] == ozone->selection;
       unsigned kind  = ozone->kino_tile_kind[i];
       float tx       = x + 36.0f * s + ((i && !(i & 1)) ? half + gap : 0.0f);
-      float ty       = y + 36.0f * s + (large ? row * (big + gap)
-            : 3.0f * (big + gap) + 10.0f * s + (row - 3) * (small + gap));
+      float ty       = y + 36.0f * s + (large ? row * (high + gap)
+            : 3.0f * (high + gap) + 10.0f * s + (row - 3) * (low + gap));
       float tw       = i ? half : half * 2.0f + gap;
-      float th       = large ? big : small;
-      float icon     = large ? 80.0f * s : (small < 64.0f * s ? small * 0.66f : 48.0f * s);
+      float th       = large ? high : low;
+      float icon     = large ? 80.0f * s : (low < 64.0f * s ? low * 0.66f : 48.0f * s);
       float grow     = on ? (3.0f + 2.0f * sinf(t * 4.0f)) * s : 0.0f;
 
       if (ozone->kino_tile[i] >= list->size)
