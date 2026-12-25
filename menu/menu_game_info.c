@@ -86,6 +86,35 @@ static gfx_surface_t *gi_back;
 static gfx_surface_t *gi_run;
 static unsigned gi_opened;         /* counts the openings of the page */
 
+/* The thread that draws may be in the middle of a frame with a picture the
+ * page gives up: it goes a while later, menu_game_info_tick() */
+#define GI_OLD      16
+#define GI_OLD_USEC 500000
+static struct { gfx_surface_t *surface; retro_time_t since; } gi_old[GI_OLD];
+
+static void gi_retire(gfx_surface_t **slot)
+{
+   int i;
+   int k              = 0;
+   gfx_surface_t *old = *slot;
+   *slot              = NULL;
+   if (!old)
+      return;
+   for (i = 0; i < GI_OLD; i++)
+   {
+      if (!gi_old[i].surface)
+      {
+         k = i;
+         break;
+      }
+      if (gi_old[i].since < gi_old[k].since)
+         k = i;
+   }
+   gfx_surface_free(gi_old[k].surface);
+   gi_old[k].surface = old;
+   gi_old[k].since   = cpu_features_get_time_usec();
+}
+
 static void gi_dir(char *s, size_t len, const char *sub)
 {
    char base[PATH_MAX_LENGTH];
@@ -272,12 +301,9 @@ void menu_game_info_stem(char *s, size_t len, const char *path)
 
 static void gi_unload_skin(void)
 {
-   gfx_surface_free(gi_tex);
-   gfx_surface_free(gi_back);
-   gfx_surface_free(gi_run);
-   gi_tex       = NULL;
-   gi_back      = NULL;
-   gi_run       = NULL;
+   gi_retire(&gi_tex);
+   gi_retire(&gi_back);
+   gi_retire(&gi_run);
    gi_skin[0]   = '\0';
    gi_runner[0] = '\0';
 }
@@ -400,8 +426,7 @@ static void gi_load_runner(const game_info_t *g)
       gi_lookup("laeufer.tsv", gi_skin, gi_skin, name, sizeof(name));
    if (string_is_equal(name, gi_runner))
       return;
-   gfx_surface_free(gi_run);
-   gi_run = NULL;
+   gi_retire(&gi_run);
    strlcpy(gi_runner, name, sizeof(gi_runner));
    if (!*name || string_is_equal(name, "-"))
       return;
@@ -455,6 +480,34 @@ void menu_game_info_reset(void)
    gi_db[0]        = '\0';
    gi_key[0]       = '\0';
    gi_levels[0][0] = '\0';
+}
+
+void menu_game_info_tick(void)
+{
+   int i;
+   retro_time_t now = 0;
+   for (i = 0; i < GI_OLD; i++)
+   {
+      if (!gi_old[i].surface)
+         continue;
+      if (!now)
+         now = cpu_features_get_time_usec();
+      if (now - gi_old[i].since < GI_OLD_USEC)
+         continue;
+      gfx_surface_free(gi_old[i].surface);
+      gi_old[i].surface = NULL;
+   }
+}
+
+void menu_game_info_context_destroy(void)
+{
+   int i;
+   menu_game_info_reset();
+   for (i = 0; i < GI_OLD; i++)
+   {
+      gfx_surface_free(gi_old[i].surface);
+      gi_old[i].surface = NULL;
+   }
 }
 
 bool menu_game_info_available(void)
@@ -750,9 +803,15 @@ static void gi_picture(const menu_game_info_view_t *v, gfx_thumbnail_t *t,
             GFX_THUMBNAIL_ALIGN_CENTRE, v->alpha, 1.0f, NULL);
 }
 
+/* The pictures of this frame, taken once: the main thread may give one up
+ * meanwhile, which leaves the picture itself alone until the frame is over */
+#define GI_TAKE(slot) (*(gfx_surface_t * volatile *)&(slot))
+
 /* The page in the dress of its console */
-static void gi_draw_skin(const menu_game_info_view_t *v)
+static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
 {
+   gfx_surface_t *back = GI_TAKE(gi_back);
+   gfx_surface_t *run  = GI_TAKE(gi_run);
    const game_info_t *g = &gi_draw.g;
    float vw   = (float)VIDEO_SCALE_W(v->video_dims);
    float s    = (float)VIDEO_SCALE_H(v->video_dims) / 1080.0f;
@@ -774,15 +833,15 @@ static void gi_draw_skin(const menu_game_info_view_t *v)
    bool rated = *g->rating[0] != '\0' && !v->band;
    float lh_t = v->font_text->line_height * 1.16f;
 
-   if (GFX_SURFACE_HANDLE(gi_back))
+   if (GFX_SURFACE_HANDLE(back))
    {
-      gi_begin(gi_back, 1.0f, 1.0f);
+      gi_begin(back, 1.0f, 1.0f);
       gi_put(v, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, top, vw, bot - top, 0.0f, false, 1.0f);
       gi_flush(v);
    }
 
    /* Sparks in the sky */
-   gi_begin(gi_tex, (float)VIDEO_SCALE_W(gi_tex->dims), (float)VIDEO_SCALE_H(gi_tex->dims));
+   gi_begin(tex, (float)VIDEO_SCALE_W(tex->dims), (float)VIDEO_SCALE_H(tex->dims));
    for (i = 0; i < 14; i++)
    {
       float a = sinf(t * (1.1f + (i % 5) * 0.23f) + i * 1.9f);
@@ -794,10 +853,10 @@ static void gi_draw_skin(const menu_game_info_view_t *v)
    gi_flush(v);
 
    /* The runner, behind the panels, over the ground */
-   if (gi_run && GFX_SURFACE_HANDLE(gi_run))
+   if (GFX_SURFACE_HANDLE(run))
    {
-      float tw   = (float)VIDEO_SCALE_W(gi_run->dims);
-      float th   = (float)VIDEO_SCALE_H(gi_run->dims);
+      float tw   = (float)VIDEO_SCALE_W(run->dims);
+      float th   = (float)VIDEO_SCALE_H(run->dims);
       float fw   = tw / 6.0f;
       float tr   = tg - 0.9f;
       float lap  = tr >= 0.0f ? floorf(tr / 11.0f) : 0.0f;
@@ -811,14 +870,14 @@ static void gi_draw_skin(const menu_game_info_view_t *v)
          float up    = 14.0f * s;
          if (!strncmp(gi_runner, "flug-", 5))
             up      += (90.0f + 26.0f * sinf(tr * 2.7f)) * s;
-         gi_begin(gi_run, tw, th);
+         gi_begin(run, tw, th);
          gi_put(v, fw * frame, 0.0f, fw, th, px, bot - th * s - up,
                fw * s, th * s, 0.0f, back, 1.0f);
          gi_flush(v);
       }
    }
 
-   gi_begin(gi_tex, (float)VIDEO_SCALE_W(gi_tex->dims), (float)VIDEO_SCALE_H(gi_tex->dims));
+   gi_begin(tex, (float)VIDEO_SCALE_W(tex->dims), (float)VIDEO_SCALE_H(tex->dims));
 
    /* Sizes first: frames go into one draw, letters and pictures on top */
    gi_picture(v, v->cover, 0.0f, 0.0f, lw - 60.0f * s, 300.0f * s, &cw, &ch, false);
@@ -1036,7 +1095,8 @@ void menu_game_info_draw(const menu_game_info_view_t *v)
    int i, col, cx;
    uint32_t accent;
    const game_info_t *g;
-   bool skin     = *gi_skin && gi_tex && GFX_SURFACE_HANDLE(gi_tex);
+   gfx_surface_t *tex = GI_TAKE(gi_tex);
+   bool skin     = GFX_SURFACE_HANDLE(tex) != 0;
 
    if (vw < 640 || width < 200)
       return;
@@ -1067,7 +1127,7 @@ void menu_game_info_draw(const menu_game_info_view_t *v)
    g = &gi_draw.g;
    if (skin && g->serial)
    {
-      gi_draw_skin(v);
+      gi_draw_skin(v, tex);
       return;
    }
 

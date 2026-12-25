@@ -10914,7 +10914,7 @@ static void ozone_kino_context_reset(ozone_handle_t *ozone, bool supports_rgba)
 static void ozone_kino_context_destroy(ozone_handle_t *ozone)
 {
    /* its pictures go with the context: a game was started from the page */
-   menu_game_info_reset();
+   menu_game_info_context_destroy();
 #ifdef HAVE_CHEEVOS
    menu_retrorama_context_destroy();
 #endif
@@ -10935,6 +10935,7 @@ static void ozone_game_info_render(ozone_handle_t *ozone)
    playlist_t *playlist               = playlist_get_cached();
    size_t selection                   = menu_st->selection_ptr;
 
+   menu_game_info_tick();
    if (!(ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
          | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS)))
    {
