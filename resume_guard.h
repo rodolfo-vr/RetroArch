@@ -16,6 +16,10 @@ bool resume_guard_may_load(const char *state);
 bool resume_guard_may_save(const char *state);
 /* After a save to @state that succeeded */
 void resume_guard_saved(const char *state);
+/* The running core takes a state only after some frames (N64): the load
+ * is put off, and may go ahead once resume_guard_late_ready(). */
+bool resume_guard_late_core(void);
+bool resume_guard_late_ready(void);
 /* A session begins / one frame of the core has run / the session ends well */
 void resume_guard_begin(void);
 void resume_guard_frame(void);

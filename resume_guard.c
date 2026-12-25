@@ -19,6 +19,7 @@
 #include "verbosity.h"
 
 #define RESUME_GUARD_FRAMES 120       /* the core has run ... */
+#define RESUME_GUARD_LATE   60        /* frames before an N64 core takes a state */
 #define RESUME_GUARD_US     10000000  /* ... and ten seconds are over */
 #define RESUME_GUARD_SLACK  90   /* seconds a save may be younger: it is written at the same exit */
 
@@ -54,6 +55,17 @@ static void resume_guard_core_id(char *s, size_t len)
    const char *core = path_get(RARCH_PATH_CORE);
    snprintf(s, len, "%s %ld", core ? path_basename_nocompression(core) : "",
          core ? (long)path_get_size(core) : 0L);
+}
+
+bool resume_guard_late_core(void)
+{
+   const char *core = path_get(RARCH_PATH_CORE);
+   return core && (strstr(core, "mupen64plus") || strstr(core, "parallel_n64"));
+}
+
+bool resume_guard_late_ready(void)
+{
+   return !resume_guard_late_core() || resume_guard_frames >= RESUME_GUARD_LATE;
 }
 
 void resume_guard_begin(void)

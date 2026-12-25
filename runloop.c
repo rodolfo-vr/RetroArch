@@ -11431,7 +11431,9 @@ static void runloop_load_deferred_auto_state(void)
    }
 
    /* A core may need several frames before serialization is available. */
-   if (!runloop_st->auto_state_load_core_ran || !core_serialize_size())
+   if (     !runloop_st->auto_state_load_core_ran
+         || !resume_guard_late_ready()
+         || !core_serialize_size())
       return;
 
    runloop_st->auto_state_load_pending   = false;

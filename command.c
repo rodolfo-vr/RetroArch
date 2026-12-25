@@ -5936,7 +5936,8 @@ bool command_event_load_auto_state(void)
    const char *name_savestate      = runloop_st->name.savestate;
    bool ret                        = false;
    bool must_initialize            = (core_serialization_quirks()
-         & RETRO_SERIALIZATION_QUIRK_MUST_INITIALIZE) != 0;
+         & RETRO_SERIALIZATION_QUIRK_MUST_INITIALIZE) != 0
+         || resume_guard_late_core();
 
    /* No early save-capability gate here: content_load_state() decides,
     * and an existing .auto state file outranks stale metadata. */
