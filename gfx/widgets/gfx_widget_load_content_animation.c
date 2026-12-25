@@ -239,7 +239,7 @@ static void kino_load_textures(void)
    gfx_surface_submit_file(gfx_surface_still(&kino_load.base,
          TEXTURE_FILTER_LINEAR), path, rgba);
    snprintf(file, sizeof(file), "art/%s.png",
-         *kino_load.art_file ? kino_load.art_file : "own");
+         *kino_load.art_file ? kino_load.art_file : "app");
    menu_system_style_path(path, sizeof(path), file);
    gfx_surface_submit_file(gfx_surface_still(&kino_load.art,
          TEXTURE_FILTER_LINEAR), path, rgba);
@@ -535,7 +535,7 @@ static void kino_load_start(const char *content_name, const char *system_name)
    style = menu_system_style_find(system_name);
    strlcpy(kino_load.system, style ? style->name : system_name,
          sizeof(kino_load.system));
-   strlcpy(kino_load.art_file, style ? style->art : "own",
+   strlcpy(kino_load.art_file, style ? style->art : "app",
          sizeof(kino_load.art_file));
    kino_load.color[0] = style ? style->color[0] : MENU_SYSTEM_STYLE_DEFAULT_R;
    kino_load.color[1] = style ? style->color[1] : MENU_SYSTEM_STYLE_DEFAULT_G;

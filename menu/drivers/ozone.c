@@ -10867,7 +10867,7 @@ static void ozone_kino_render(ozone_handle_t *ozone)
    ozone->kino_target[0] = style ? style->color[0] : MENU_SYSTEM_STYLE_DEFAULT_R;
    ozone->kino_target[1] = style ? style->color[1] : MENU_SYSTEM_STYLE_DEFAULT_G;
    ozone->kino_target[2] = style ? style->color[2] : MENU_SYSTEM_STYLE_DEFAULT_B;
-   strlcpy(ozone->kino_art_want, (style && *style->art) ? style->art : "own",
+   strlcpy(ozone->kino_art_want, (style && *style->art) ? style->art : "app",
          sizeof(ozone->kino_art_want));
 
    if (     !string_is_equal(ozone->kino_art_want, ozone->kino_art_shown)
@@ -13717,7 +13717,18 @@ static void ozone_set_header(ozone_handle_t *ozone)
    if (     (ozone->categories_selection_ptr <= ozone->system_tab_end)
          || ((ozone->flags2 & OZONE_FLAG2_IS_QUICK_MENU) && !menu_is_running_quick_menu())
          || (ozone->depth > 1))
+   {
       menu_entries_get_title(ozone->title, sizeof(ozone->title));
+      /* The first page carries the app's own name */
+      if (     ozone->theme == &ozone_theme_kino
+            && ozone->depth == 1
+            && ozone->tabs[ozone->categories_selection_ptr] == OZONE_SYSTEM_TAB_MAIN)
+      {
+         const menu_system_style_t *app = menu_system_style_find("@app");
+         if (app)
+            strlcpy(ozone->title, app->name, sizeof(ozone->title));
+      }
+   }
    else if (ozone->categories_selection_ptr - ozone->system_tab_end - 1
          < ozone->horizontal_list.size)
    {

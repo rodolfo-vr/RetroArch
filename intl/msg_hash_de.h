@@ -9026,8 +9026,8 @@ static const struct
    "Die Sichtbarkeit von Schnellmen\303\274-Eintr\303\244gen umschalten.",
    "RetroArch automatisch beenden, wenn Inhalte geschlossen werden. 'CLI' wird nur beendet, wenn der"
    " Inhalt \303\274ber die Befehlszeile gestartet wird.",
-   "RetroArch-Anwendung beenden. Speichern der Konfiguration beim Beenden ist aktiviert.",
-   "RetroArch-Anwendung beenden. Das Speichern der Konfiguration beim Beenden ist deaktiviert.",
+   "Retrorama-Anwendung beenden. Speichern der Konfiguration beim Beenden ist aktiviert.",
+   "Retrorama-Anwendung beenden. Das Speichern der Konfiguration beim Beenden ist deaktiviert.",
    "Datenbankinformationen f\303\274r aktuellen Inhalt anzeigen.",
 #ifdef HAVE_LAKKA
 #ifdef HAVE_LAKKA_SWITCH
@@ -9082,7 +9082,7 @@ static const struct
    "Core zur\303\274cksetzen, der diesem Inhalt zugeordnet ist.",
    "Die aktuelle Konfiguration auf die Standardwerte zur\303\274cksetzen.",
    "Softreset ausl\303\266sen. RetroPad Start l\303\266st einen Hardreset aus.",
-   "RetroArch-Anwendung neu starten.",
+   "Retrorama-Anwendung neu starten.",
    "Den Inhalt fortsetzen und das Schnellmen\303\274 verlassen.",
    "Einstellungen f\303\274r Errungenschaften \303\244ndern.",
    "Die Speichermenge (in MB), die f\303\274r den R\303\274ckspulpuffer zur Verf\303\274gung stehen "
