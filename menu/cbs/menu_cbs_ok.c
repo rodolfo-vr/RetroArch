@@ -2989,10 +2989,32 @@ static bool playlist_entry_path_is_valid(const char *entry_path)
 #ifdef __WINRT__
 static char standalone_core[PATH_MAX_LENGTH];
 static char standalone_content[PATH_MAX_LENGTH];
+static char standalone_label[NAME_MAX_LENGTH];
+static char standalone_core_name[128];
+static char standalone_db[256];
 
+static void action_standalone_keep(const struct playlist_entry *entry, const char *path)
+{
+   strlcpy(standalone_core, entry->core_path, sizeof(standalone_core));
+   strlcpy(standalone_content, path, sizeof(standalone_content));
+   strlcpy(standalone_label, entry->label ? entry->label : "", sizeof(standalone_label));
+   strlcpy(standalone_core_name, entry->core_name ? entry->core_name : "", sizeof(standalone_core_name));
+   strlcpy(standalone_db, entry->db_name ? entry->db_name : "", sizeof(standalone_db));
+}
+
+/* Main thread. Such a game belongs to the games played last like any other;
+ * written now, the app may be gone before it could write it later. */
 static void action_standalone_launch(void)
 {
-   uwp_launch_standalone(standalone_core, standalone_content);
+   struct playlist_entry game = {0};
+   if (!uwp_launch_standalone(standalone_core, standalone_content))
+      return;
+   game.path      = standalone_content;
+   game.label     = standalone_label;
+   game.core_path = standalone_core;
+   game.core_name = standalone_core_name;
+   game.db_name   = standalone_db;
+   command_playlist_push_write(g_defaults.content_history, &game);
 }
 #endif
 
@@ -3083,18 +3105,16 @@ static int action_ok_playlist_entry_collection(const char *path,
    /* Xbox: GameCube / Dreamcast entries can run in the standalone
     * Dolphin / Flycast apps (pseudo core "<name>_standalone"). */
    if (     entry->core_path
-         && strstr(entry->core_path, "_standalone_libretro.dll")
-         && gfx_widgets_ready())
+         && strstr(entry->core_path, "_standalone_libretro.dll"))
    {
-      strlcpy(standalone_core, entry->core_path, sizeof(standalone_core));
-      strlcpy(standalone_content, content_path, sizeof(standalone_content));
-      if (gfx_widget_start_launch_card(entry->label, entry->db_name,
-               action_standalone_launch))
-      {
-         if (playlist_initialized && tmp_playlist)
-            playlist_free(tmp_playlist);
-         return 0;
-      }
+      action_standalone_keep(entry, content_path);
+      if (     !gfx_widgets_ready()
+            || !gfx_widget_start_launch_card(entry->label, entry->db_name,
+                  action_standalone_launch))
+         action_standalone_launch();
+      if (playlist_initialized && tmp_playlist)
+         playlist_free(tmp_playlist);
+      return 0;
    }
    if (     entry->core_path
          && uwp_launch_standalone(entry->core_path, content_path))
