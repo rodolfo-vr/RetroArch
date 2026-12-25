@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include <compat/strl.h>
+#include <features/features_cpu.h>
 #include <file/file_path.h>
 #include <retro_atomic.h>
 #include <streams/file_stream.h>
@@ -27,7 +28,7 @@
 #define RR_CARDS 4
 #define RR_GOALS 8
 #define RR_CHALLENGES 4
-#define RR_TEX 48
+#define RR_TEX 128
 
 enum rr_page { RR_NONE = 0, RR_PICK, RR_PROFILE };
 
@@ -62,6 +63,7 @@ static retro_atomic_int_t rr_page_front;
 static retro_atomic_int_t rr_goals_front;
 static rr_page_t rr_p;                /* the main thread's own */
 static rr_goals_t rr_g;
+static bool rr_tex_again = false;     /* the table was emptied: what is on the page is asked for once more */
 static bool rr_lost    = false;       /* the pictures went with the context: a game ran, or the window changed */
 static bool rr_decided = false;       /* the question at the start has been put */
 static char rr_game[4][PATH_MAX_LENGTH]; /* key, content, core, label */
@@ -70,6 +72,20 @@ static char rr_db[256];
 
 /* Pictures: asked for by the main thread, kept until the context goes */
 static struct { char name[32]; gfx_surface_t *s; } rr_tex[RR_TEX];
+/* On their way out: the drawing thread may still hold the last frame's handles */
+static gfx_surface_t *rr_old[RR_TEX];
+static retro_time_t rr_old_time;
+
+static void rr_old_free(void)
+{
+   int i;
+   for (i = 0; i < RR_TEX; i++)
+   {
+      gfx_surface_free(rr_old[i]);
+      rr_old[i] = NULL;
+   }
+   rr_old_time = 0;
+}
 
 static void rr_tex_want(const char *name)
 {
@@ -81,12 +97,16 @@ static void rr_tex_want(const char *name)
    if (i == RR_TEX)
    {
       /* full: the badges go, they come again when they are looked at */
+      if (rr_old_time) /* twice within half a second: this one waits its turn */
+         return;
       for (i = 0; i < RR_TEX; i++)
       {
-         gfx_surface_free(rr_tex[i].s);
+         rr_old[i]         = rr_tex[i].s;
          rr_tex[i].s       = NULL;
          rr_tex[i].name[0] = '\0';
       }
+      rr_old_time = cpu_features_get_time_usec();
+      rr_tex_again = true;
       i = 0;
    }
    snprintf(file, sizeof(file), "%s.png", name);
@@ -110,6 +130,7 @@ void menu_retrorama_context_destroy(void)
 {
    int i;
    rr_lost = true;
+   rr_old_free();
    for (i = 0; i < RR_TEX; i++)
    {
       gfx_surface_free(rr_tex[i].s);
@@ -167,6 +188,16 @@ bool menu_retrorama_active(void) { return rr_p.page != RR_NONE; }
 void menu_retrorama_render(void)
 {
    char root[DIR_MAX_LENGTH];
+   if (rr_old_time && cpu_features_get_time_usec() - rr_old_time > 500000)
+      rr_old_free();
+   if (rr_tex_again && !rr_old_time)
+   {
+      int i;
+      rr_tex_again = false;
+      for (i = 0; i < rr_g.num_goals; i++)
+         rr_tex_want(rr_g.g[i].badge);
+      rr_publish();
+   }
    if (rr_decided)
    {
       if (rr_lost && retrorama_root(root, sizeof(root)))
@@ -758,4 +789,7 @@ void menu_goals_draw(const menu_retrorama_view_t *v, float alpha, uint32_t accen
          rr_text(v, v->font_small, g.c[i].best, x + w - (int)(30 * s), y + (h - l) / 2, 0xFFFFFF, alpha, 2);
       }
    }
+   else if (g.all)
+      rr_text(v, v->font_small, "Für dieses Spiel gibt es noch keine.", (int)(1080 * s),
+            (int)(770 * s), 0xA9A4BA, alpha, 0);
 }
