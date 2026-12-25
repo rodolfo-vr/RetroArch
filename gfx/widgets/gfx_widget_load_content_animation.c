@@ -544,7 +544,7 @@ static void kino_load_start(const char *content_name, const char *system_name)
    /* The cover the menu shows for this entry */
    kino_load.cover_path[0] = '\0';
    if (path_data)
-      strlcpy(kino_load.cover_path, *path_data->right_path
+      strlcpy(kino_load.cover_path, path_is_valid(path_data->right_path)
             ? path_data->right_path : path_data->left_path,
             sizeof(kino_load.cover_path));
 
