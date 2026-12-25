@@ -65,6 +65,16 @@ bool menu_title_cards(void);
 /* Drawing thread. false: nothing to show yet. @cards: seconds since they came, below 0: not yet, 0: there is no title */
 bool menu_title_draw(const menu_game_info_view_t *v, float *cards);
 
+/* The dress of a console around a game that loads or rests. @art as in systems.tsv, @content its
+ * file or NULL. Main thread; false: there is none for this system. */
+bool menu_dress_load(const char *art, const char *content);
+void menu_dress_free(void);
+/* Drawing thread. Of the view only the display, the size and the matrix are used. false: not there (yet) */
+bool menu_dress_backdrop(const menu_game_info_view_t *v, float t, float alpha);
+void menu_dress_runner(const menu_game_info_view_t *v, float t, float cross, float up, float alpha);
+bool menu_dress_frame(const menu_game_info_view_t *v, float x, float y, float w, float h, float alpha);
+uint32_t menu_dress_accent(void);
+
 RETRO_END_DECLS
 
 #endif

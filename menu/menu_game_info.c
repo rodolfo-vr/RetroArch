@@ -77,13 +77,20 @@ static const char *gi_piece_names[GI_PIECES] = {
 };
 typedef struct { short x, y, w, h; } gi_rect_t;
 
-static char gi_skin[32];           /* loaded, empty: the plain page */
-static char gi_runner[32];
-static gi_rect_t gi_rect[GI_PIECES];
-static uint32_t gi_accent;
-static gfx_surface_t *gi_tex;
-static gfx_surface_t *gi_back;
-static gfx_surface_t *gi_run;
+typedef struct
+{
+   char skin[32];                  /* loaded, empty: plain */
+   char runner[32];
+   gi_rect_t rect[GI_PIECES];
+   uint32_t accent;
+   gfx_surface_t *tex;
+   gfx_surface_t *back;
+   gfx_surface_t *run;
+} gi_dress_t;
+
+static gi_dress_t gi_page;         /* the page about a game */
+static gi_dress_t gi_game;         /* the game that loads or rests */
+static const gi_dress_t *gi_d = &gi_page; /* drawing thread: the one in use */
 static unsigned gi_opened;         /* counts the openings of the page */
 
 /* The thread that draws may be in the middle of a frame with a picture the
@@ -299,13 +306,13 @@ void menu_game_info_stem(char *s, size_t len, const char *path)
    path_remove_extension(s);
 }
 
-static void gi_unload_skin(void)
+static void gi_unload_skin(gi_dress_t *d)
 {
-   gi_retire(&gi_tex);
-   gi_retire(&gi_back);
-   gi_retire(&gi_run);
-   gi_skin[0]   = '\0';
-   gi_runner[0] = '\0';
+   gi_retire(&d->tex);
+   gi_retire(&d->back);
+   gi_retire(&d->run);
+   d->skin[0]   = '\0';
+   d->runner[0] = '\0';
 }
 
 /* The value of the first row in retrorama/stil/@file whose key fits:
@@ -356,31 +363,25 @@ static void gi_submit(gfx_surface_t **slot, const char *sub)
          path, gfx_surface_wants_rgba());
 }
 
-static void gi_load_skin(const char *db)
+static void gi_load_skin_name(gi_dress_t *d, const char *name)
 {
    char path[PATH_MAX_LENGTH];
-   char name[32];
-   char file[300];
    char sub[80];
    void *buf   = NULL;
    int64_t len = 0;
    char *line;
 
-   strlcpy(file, db, sizeof(file));
-   path_remove_extension(file);
-   name[0] = '\0';
-   gi_lookup("stil.tsv", file, "", name, sizeof(name));
-   if (string_is_equal(name, gi_skin))
+   if (string_is_equal(name, d->skin))
       return;
-   gi_unload_skin();
+   gi_unload_skin(d);
    if (!*name)
       return;
    snprintf(sub, sizeof(sub), "stil/%s.tsv", name);
    gi_dir(path, sizeof(path), sub);
    if (!path_is_valid(path) || !filestream_read_file(path, &buf, &len))
       return;
-   memset(gi_rect, 0, sizeof(gi_rect));
-   gi_accent = 0xFFFFFF;
+   memset(d->rect, 0, sizeof(d->rect));
+   d->accent = 0xFFFFFF;
    for (line = (char*)buf; line && *line; )
    {
       char *next = strchr(line, '\n');
@@ -394,44 +395,55 @@ static void gi_load_skin(const char *db)
          if (sscanf(tab + 1, "%d\t%d\t%d\t%d", &x, &y, &w, &h) == 4)
          {
             if (string_is_equal(line, "farbe"))
-               gi_accent = ((uint32_t)x << 16) | ((uint32_t)y << 8) | (uint32_t)w;
+               d->accent = ((uint32_t)x << 16) | ((uint32_t)y << 8) | (uint32_t)w;
             for (i = 0; i < GI_PIECES; i++)
                if (string_is_equal(gi_piece_names[i], line))
                {
-                  gi_rect[i].x = (short)x;
-                  gi_rect[i].y = (short)y;
-                  gi_rect[i].w = (short)w;
-                  gi_rect[i].h = (short)h;
+                  d->rect[i].x = (short)x;
+                  d->rect[i].y = (short)y;
+                  d->rect[i].w = (short)w;
+                  d->rect[i].h = (short)h;
                }
          }
       }
       line = next;
    }
    free(buf);
-   strlcpy(gi_skin, name, sizeof(gi_skin));
+   strlcpy(d->skin, name, sizeof(d->skin));
    snprintf(sub, sizeof(sub), "stil/%s.png", name);
-   gi_submit(&gi_tex, sub);
+   gi_submit(&d->tex, sub);
    snprintf(sub, sizeof(sub), "stil/%s-grund.png", name);
-   gi_submit(&gi_back, sub);
+   gi_submit(&d->back, sub);
+}
+
+static void gi_load_skin(gi_dress_t *d, const char *db)
+{
+   char name[32];
+   char file[300];
+   strlcpy(file, db, sizeof(file));
+   path_remove_extension(file);
+   name[0] = '\0';
+   gi_lookup("stil.tsv", file, "", name, sizeof(name));
+   gi_load_skin_name(d, name);
 }
 
 /* Who runs through the picture: by game, by genre, by console */
-static void gi_load_runner(const game_info_t *g)
+static void gi_load_runner(gi_dress_t *d, const game_info_t *g)
 {
    char name[32];
    char sub[80];
    name[0] = '\0';
-   if (*gi_skin && !gi_lookup("laeufer.tsv", *g->id ? g->id : "-", g->genre,
+   if (*d->skin && !gi_lookup("laeufer.tsv", *g->id ? g->id : "-", g->genre,
          name, sizeof(name)))
-      gi_lookup("laeufer.tsv", gi_skin, gi_skin, name, sizeof(name));
-   if (string_is_equal(name, gi_runner))
+      gi_lookup("laeufer.tsv", d->skin, d->skin, name, sizeof(name));
+   if (string_is_equal(name, d->runner))
       return;
-   gi_retire(&gi_run);
-   strlcpy(gi_runner, name, sizeof(gi_runner));
+   gi_retire(&d->run);
+   strlcpy(d->runner, name, sizeof(d->runner));
    if (!*name || string_is_equal(name, "-"))
       return;
    snprintf(sub, sizeof(sub), "stil/laeufer/%s.png", name);
-   gi_submit(&gi_run, sub);
+   gi_submit(&d->run, sub);
 }
 
 void menu_game_info_select(const char *db_name, const char *content_path)
@@ -463,15 +475,15 @@ void menu_game_info_select(const char *db_name, const char *content_path)
       gi_load_index(db_name);
       if (gi_read(g, stem))
          g->serial = ++gi_serial;
-      gi_load_skin(db_name);
-      gi_load_runner(g);
+      gi_load_skin(&gi_page, db_name);
+      gi_load_runner(&gi_page, g);
    }
    retro_atomic_store_release_int(&gi_front, slot);
 }
 
 void menu_game_info_reset(void)
 {
-   gi_unload_skin();
+   gi_unload_skin(&gi_page);
    free(gi_idx);
    free(gi_txt);
    gi_idx          = NULL;
@@ -500,12 +512,14 @@ void menu_game_info_tick(void)
 }
 
 static void ti_end(void);
+void menu_dress_free(void);
 
 void menu_game_info_context_destroy(void)
 {
    int i;
    menu_game_info_reset();
    ti_end();
+   menu_dress_free();
    for (i = 0; i < GI_OLD; i++)
    {
       gfx_surface_free(gi_old[i].surface);
@@ -738,7 +752,7 @@ static void gi_put(const menu_game_info_view_t *v, float sx, float sy,
 static void gi_piece(const menu_game_info_view_t *v, enum gi_piece p,
       float x, float y, float s, float alpha)
 {
-   const gi_rect_t *r = &gi_rect[p];
+   const gi_rect_t *r = &gi_d->rect[p];
    gi_put(v, r->x, r->y, r->w, r->h, x, y, r->w * s, r->h * s, 0.0f, false, alpha);
 }
 
@@ -746,7 +760,7 @@ static void gi_piece(const menu_game_info_view_t *v, enum gi_piece p,
 static void gi_frame(const menu_game_info_view_t *v, float x, float y,
       float w, float h, float s, bool filled)
 {
-   const gi_rect_t *r = &gi_rect[GI_FRAME];
+   const gi_rect_t *r = &gi_d->rect[GI_FRAME];
    float e            = r->w * 0.36f;
    float m            = r->w - e * 2.0f;
    float d            = e * s;
@@ -780,7 +794,7 @@ static float gi_bounce(float t)
 static float gi_fact(const menu_game_info_view_t *v, enum gi_piece p,
       const char *val, float x, float y, float s, bool text)
 {
-   float w  = gi_rect[p].w * s;
+   float w  = gi_d->rect[p].w * s;
    float w2;
    if (!*val)
       return x;
@@ -813,8 +827,8 @@ static void gi_picture(const menu_game_info_view_t *v, gfx_thumbnail_t *t,
 /* The page in the dress of its console */
 static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
 {
-   gfx_surface_t *back = GI_TAKE(gi_back);
-   gfx_surface_t *run  = GI_TAKE(gi_run);
+   gfx_surface_t *back = GI_TAKE(gi_page.back);
+   gfx_surface_t *run  = GI_TAKE(gi_page.run);
    const game_info_t *g = &gi_draw.g;
    float vw   = (float)VIDEO_SCALE_W(v->video_dims);
    float s    = (float)VIDEO_SCALE_H(v->video_dims) / 1080.0f;
@@ -871,7 +885,7 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
          float px    = back ? vw + fw * s - at * span : at * span - fw * s;
          int frame   = (int)(tr * 13.0f) % 6;
          float up    = 14.0f * s;
-         if (!strncmp(gi_runner, "flug-", 5))
+         if (!strncmp(gi_page.runner, "flug-", 5))
             up      += (90.0f + 26.0f * sinf(tr * 2.7f)) * s;
          gi_begin(run, tw, th);
          gi_put(v, fw * frame, 0.0f, fw, th, px, bot - th * s - up,
@@ -985,7 +999,7 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
          float ry = y + 126.0f * s;
          if (!text)
             gi_piece(v, GI_S_RATING, tx, ry + 40.0f * s, s, 1.0f);
-         x = tx + gi_rect[GI_S_RATING].w * s + 50.0f * s;
+         x = tx + gi_d->rect[GI_S_RATING].w * s + 50.0f * s;
          for (i = 0; text && i < 2 && *g->rating[i]; i++)
          {
             int w  = gi_width(v->font_big, g->rating[i], strlen(g->rating[i]));
@@ -1026,8 +1040,8 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
          }
       if (g->level && !text)
       {
-         const gi_rect_t *f = &gi_rect[GI_FACE + g->level - 1];
-         const gi_rect_t *n = &gi_rect[GI_NAME + g->level - 1];
+         const gi_rect_t *f = &gi_d->rect[GI_FACE + g->level - 1];
+         const gi_rect_t *n = &gi_d->rect[GI_NAME + g->level - 1];
          float room = lh - 236.0f * s;  /* sign, lamps, name, two lines */
          float fs   = room / (float)(f->h ? f->h : 1);
          float pop  = gi_bounce((tg - 0.1f) / 0.4f);
@@ -1040,7 +1054,7 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
          k  = fs * (0.25f + 0.75f * pop);
          fx = left + in1 + lw * 0.5f;
          fy = ly + 58.0f * s + room;      /* the feet */
-         gi_piece(v, GI_S_LEVEL, fx - gi_rect[GI_S_LEVEL].w * s * 0.5f,
+         gi_piece(v, GI_S_LEVEL, fx - gi_d->rect[GI_S_LEVEL].w * s * 0.5f,
                ly + 24.0f * s, s, 1.0f);
          {
             float w = f->w * k * (1.0f - beat * 0.018f);
@@ -1053,7 +1067,7 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
          }
          for (i = 0; i < GI_LEVELS; i++)
          {
-            const gi_rect_t *b = &gi_rect[i < g->level ? GI_FULL + i : GI_EMPTY];
+            const gi_rect_t *b = &gi_d->rect[i < g->level ? GI_FULL + i : GI_EMPTY];
             float p  = gi_bounce((tg - 0.35f - i * 0.09f) / 0.3f);
             float bx = fx + (i - 2) * 48.0f * s;
             if (i >= g->level)
@@ -1076,11 +1090,12 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
 
 bool menu_game_info_band(int *sign, uint32_t *accent, float *clock)
 {
-   gfx_surface_t *tex = GI_TAKE(gi_tex);
+   gi_d = &gi_page;
+   gfx_surface_t *tex = GI_TAKE(gi_page.tex);
    if (!GFX_SURFACE_HANDLE(tex) || !gi_draw.g.serial)
       return false;
-   *sign   = gi_rect[GI_S_GOALS].w;
-   *accent = gi_accent;
+   *sign   = gi_d->rect[GI_S_GOALS].w;
+   *accent = gi_page.accent;
    *clock  = (float)(cpu_features_get_time_usec() - gi_draw.t_game) / 1000000.0f;
    return true;
 }
@@ -1099,11 +1114,12 @@ void menu_game_info_draw(const menu_game_info_view_t *v)
    int i, col, cx;
    uint32_t accent;
    const game_info_t *g;
-   gfx_surface_t *tex = GI_TAKE(gi_tex);
+   gfx_surface_t *tex = GI_TAKE(gi_page.tex);
    bool skin     = GFX_SURFACE_HANDLE(tex) != 0;
 
    if (vw < 640 || width < 200)
       return;
+   gi_d = &gi_page;
    if (skin)
       width      = (int)((float)vw - 688.0f * s);
 
@@ -1513,4 +1529,127 @@ bool menu_title_draw(const menu_game_info_view_t *v, float *cards)
       gi_flush(v);
    }
    return true;
+}
+
+/* ---- the dress around a game that loads or rests ---- */
+
+bool menu_dress_load(const char *art, const char *content)
+{
+   static const struct { const char *art, *skin, *db; } console[] = {
+      {"snes", "snes",  "Nintendo - Super Nintendo Entertainment System"},
+      {"nes",  "nes",   "Nintendo - Nintendo Entertainment System"},
+      {"n64",  "n64",   "Nintendo - Nintendo 64"},
+      {"gc",   "gc",    "Nintendo - GameCube"},
+      {"gba",  "gba",   "Nintendo - Game Boy Advance"},
+      {"gb",   "gb",    "Nintendo - Game Boy"},
+      {"gbc",  "gb",    "Nintendo - Game Boy Color"},
+      {"ds",   "ds",    "Nintendo - Nintendo DS"},
+      {"md",   "md",    "Sega - Mega Drive - Genesis"},
+      {"32x",  "md",    "Sega - 32X"},
+      {"ms",   "sms",   "Sega - Master System - Mark III"},
+      {"dc",   "dc",    "Sega - Dreamcast"},
+      {"ps1",  "ps1",   "Sony - PlayStation"},
+      {"psp",  "ps1",   "Sony - PlayStation Portable"},
+      {"arc",  "arc",   "FBNeo - Arcade Games"},
+      {"a26",  "atari", "Atari - 2600"},
+      {"a78",  "atari", "Atari - 7800"},
+      {"lynx", "atari", "Atari - Lynx"}};
+   static game_info_t g;
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(console); i++)
+      if (string_is_equal(console[i].art, art))
+         break;
+   if (i == ARRAY_SIZE(console))
+   {
+      menu_dress_free();
+      return false;
+   }
+   gi_load_skin_name(&gi_game, console[i].skin);
+   if (!*gi_game.skin)
+      return false;
+   memset(&g, 0, sizeof(g));
+   if (content && *content)
+   {
+      char stem[256];
+      menu_game_info_stem(stem, sizeof(stem), content);
+      gi_load_index(console[i].db);
+      gi_read(&g, stem);
+      if (!*gi_key) /* the page is not up: nobody else needs the file */
+      {
+         free(gi_idx);
+         free(gi_txt);
+         gi_idx     = NULL;
+         gi_txt     = NULL;
+         gi_txt_len = 0;
+         gi_db[0]   = '\0';
+      }
+   }
+   gi_load_runner(&gi_game, &g);
+   return true;
+}
+
+void menu_dress_free(void)
+{
+   gi_unload_skin(&gi_game);
+}
+
+bool menu_dress_backdrop(const menu_game_info_view_t *v, float t, float alpha)
+{
+   gfx_surface_t *back = GI_TAKE(gi_game.back);
+   float vw = (float)VIDEO_SCALE_W(v->video_dims);
+   float vh = (float)VIDEO_SCALE_H(v->video_dims);
+   float tw, th, sw;
+   if (!GFX_SURFACE_HANDLE(back))
+      return false;
+   tw = (float)VIDEO_SCALE_W(back->dims);
+   th = (float)VIDEO_SCALE_H(back->dims);
+   sw = th * vw / vh;
+   if (sw > tw)
+      sw = tw;
+   gi_begin(back, tw, th);
+   gi_put(v, (tw - sw) * 0.5f, 0.0f, sw, th, 0.0f, 0.0f, vw, vh, 0.0f, false, alpha);
+   gi_flush(v);
+   return true;
+}
+
+/* Through the picture once in @cross seconds, the feet @up above the lower edge */
+void menu_dress_runner(const menu_game_info_view_t *v, float t, float cross, float up, float alpha)
+{
+   gfx_surface_t *run = GI_TAKE(gi_game.run);
+   float vw = (float)VIDEO_SCALE_W(v->video_dims);
+   float vh = (float)VIDEO_SCALE_H(v->video_dims);
+   float s  = vh / 1080.0f;
+   float tw, th, fw, at;
+   if (!GFX_SURFACE_HANDLE(run) || t < 0.0f)
+      return;
+   tw = (float)VIDEO_SCALE_W(run->dims);
+   th = (float)VIDEO_SCALE_H(run->dims);
+   fw = tw / 6.0f;
+   at = t / cross - floorf(t / cross);
+   up = up * s;
+   if (!strncmp(gi_game.runner, "flug-", 5))
+      up += (70.0f + 24.0f * sinf(t * 2.7f)) * s;
+   gi_begin(run, tw, th);
+   gi_put(v, fw * ((int)(t * 13.0f) % 6), 0.0f, fw, th, at * (vw + fw * s * 2.0f) - fw * s,
+         vh - up - th * s, fw * s, th * s, 0.0f, false, alpha);
+   gi_flush(v);
+}
+
+bool menu_dress_frame(const menu_game_info_view_t *v, float x, float y, float w, float h, float alpha)
+{
+   gfx_surface_t *tex = GI_TAKE(gi_game.tex);
+   menu_game_info_view_t f = *v;
+   if (!GFX_SURFACE_HANDLE(tex))
+      return false;
+   f.alpha = alpha;
+   gi_d    = &gi_game;
+   gi_begin(tex, (float)VIDEO_SCALE_W(tex->dims), (float)VIDEO_SCALE_H(tex->dims));
+   gi_frame(&f, x, y, w, h, (float)VIDEO_SCALE_H(v->video_dims) / 1080.0f, true);
+   gi_flush(&f);
+   return true;
+}
+
+uint32_t menu_dress_accent(void)
+{
+   return gi_game.accent;
 }
