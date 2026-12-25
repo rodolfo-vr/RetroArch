@@ -30,6 +30,7 @@ typedef struct
    gfx_thumbnail_t *cover;
    gfx_thumbnail_t *title;
    const float *color;             /* the system's colour, rgb */
+   math_matrix_4x4 *matrix;        /* unturned, NULL: the driver's own */
    int top;                        /* below the header */
    int bottom;                     /* above the footer */
    float alpha;

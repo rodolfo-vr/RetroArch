@@ -8470,6 +8470,7 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
          v.top        = ozone->dimensions.header_height + ozone->dimensions.spacer_1px;
          v.bottom     = (int)video_height - ozone->dimensions.footer_height;
          v.alpha      = ozone->animations.fullscreen_thumbnail_alpha;
+         v.matrix     = NULL;
          menu_game_info_draw(&v);
          font_flush(video_dims, &ozone->fonts.entries_label);
          font_flush(video_dims, &ozone->fonts.entries_sublabel);

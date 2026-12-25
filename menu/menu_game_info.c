@@ -4,11 +4,13 @@
  *  of the GNU General Public License as published by the Free Software Found-
  *  ation, either version 3 of the License, or (at your option) any later version. */
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include <compat/strl.h>
+#include <features/features_cpu.h>
 #include <file/file_path.h>
 #include <retro_atomic.h>
 #include <streams/file_stream.h>
@@ -16,6 +18,7 @@
 
 #include "menu_game_info.h"
 #include "../configuration.h"
+#include "../gfx/gfx_surface.h"
 
 #define GI_LINES 8
 #define GI_LINE  224
@@ -25,6 +28,7 @@ typedef struct
 {
    unsigned serial;      /* 0: no record */
    int level;            /* 1..5, 0 unknown */
+   char id[96];          /* snes/super-mario-world */
    char year[16];
    char maker[64];
    char genre[64];
@@ -52,6 +56,33 @@ static int64_t gi_txt_len;
 static char gi_db[256];
 static char gi_key[512];
 static char gi_levels[GI_LEVELS][48];
+
+/* The dress of a console: retrorama/stil/<name>.png holds everything small in
+ * one picture, <name>.tsv says where, <name>-grund.png is the backdrop. Loaded
+ * with the page, gone with it, so a game never pays for it. */
+enum gi_piece
+{
+   GI_FRAME = 0, GI_FULL, GI_FULL_LAST = GI_FULL + 4, GI_EMPTY, GI_SPARK,
+   GI_FACE, GI_FACE_LAST = GI_FACE + 4, GI_NAME, GI_NAME_LAST = GI_NAME + 4,
+   GI_S_YEAR, GI_S_GENRE, GI_S_PLAYERS, GI_S_MODES, GI_S_MAKER,
+   GI_S_LEVEL, GI_S_RATING, GI_S_WHY, GI_S_TEXT, GI_PIECES
+};
+static const char *gi_piece_names[GI_PIECES] = {
+   "rahmen", "voll1", "voll2", "voll3", "voll4", "voll5", "leer", "funkel",
+   "stufe1", "stufe2", "stufe3", "stufe4", "stufe5",
+   "name1", "name2", "name3", "name4", "name5",
+   "s_jahr", "s_genre", "s_spieler", "s_modi", "s_von",
+   "s_nerd", "s_wertung", "s_warum", "s_text"
+};
+typedef struct { short x, y, w, h; } gi_rect_t;
+
+static char gi_skin[32];           /* loaded, empty: the plain page */
+static char gi_runner[32];
+static gi_rect_t gi_rect[GI_PIECES];
+static gfx_surface_t *gi_tex;
+static gfx_surface_t *gi_back;
+static gfx_surface_t *gi_run;
+static unsigned gi_opened;         /* counts the openings of the page */
 
 static void gi_dir(char *s, size_t len, const char *sub)
 {
@@ -123,7 +154,8 @@ static void gi_load_index(const char *db)
 }
 
 /* file<TAB>game<TAB>offset<TAB>length */
-static bool gi_find(const char *stem, int64_t *offset, int64_t *length)
+static bool gi_find(const char *stem, char *id, size_t id_len,
+      int64_t *offset, int64_t *length)
 {
    size_t n   = strlen(stem);
    char *line = gi_idx;
@@ -134,6 +166,11 @@ static bool gi_find(const char *stem, int64_t *offset, int64_t *length)
          char *p = strchr(line + n + 1, '\t');
          if (!p)
             return false;
+         if ((size_t)(p - (line + n + 1)) < id_len)
+         {
+            memcpy(id, line + n + 1, (size_t)(p - (line + n + 1)));
+            id[p - (line + n + 1)] = '\0';
+         }
          *offset = strtoll(p + 1, &p, 10);
          *length = strtoll(p, NULL, 10);
          return *offset >= 0 && *length > 0 && *length < 16384;
@@ -205,7 +242,7 @@ static bool gi_read(game_info_t *g, const char *stem)
    char *buf;
 
    if (     !gi_txt
-         || !gi_find(stem, &offset, &length)
+         || !gi_find(stem, g->id, sizeof(g->id), &offset, &length)
          || offset + length > gi_txt_len
          || !(buf = (char*)malloc((size_t)length + 1)))
       return false;
@@ -231,6 +268,140 @@ static void gi_stem(char *s, size_t len, const char *path)
    path_remove_extension(s);
 }
 
+static void gi_unload_skin(void)
+{
+   gfx_surface_free(gi_tex);
+   gfx_surface_free(gi_back);
+   gfx_surface_free(gi_run);
+   gi_tex       = NULL;
+   gi_back      = NULL;
+   gi_run       = NULL;
+   gi_skin[0]   = '\0';
+   gi_runner[0] = '\0';
+}
+
+/* The value of the first row in retrorama/stil/@file whose key fits:
+ * "=text" is the whole of @a or @b, anything else how @a begins */
+static bool gi_lookup(const char *file, const char *a, const char *b,
+      char *out, size_t len)
+{
+   char path[PATH_MAX_LENGTH];
+   char sub[64];
+   void *buf   = NULL;
+   int64_t n   = 0;
+   bool found  = false;
+   char *line;
+   snprintf(sub, sizeof(sub), "stil/%s", file);
+   gi_dir(path, sizeof(path), sub);
+   if (!path_is_valid(path) || !filestream_read_file(path, &buf, &n))
+      return false;
+   for (line = (char*)buf; line && *line && !found; )
+   {
+      char *next = strchr(line, '\n');
+      char *tab;
+      if (next)
+         *next++ = '\0';
+      if (*line != '#' && (tab = strchr(line, '\t')))
+      {
+         char *end = strpbrk(tab + 1, "\t\r");
+         *tab      = '\0';
+         if (end)
+            *end   = '\0';
+         if (*line == '=')
+            found  = string_is_equal(line + 1, a) || string_is_equal(line + 1, b);
+         else
+            found  = !strncmp(a, line, strlen(line));
+         if (found)
+            strlcpy(out, tab + 1, len);
+      }
+      line = next;
+   }
+   free(buf);
+   return found;
+}
+
+static void gi_submit(gfx_surface_t **slot, const char *sub)
+{
+   char path[PATH_MAX_LENGTH];
+   gi_dir(path, sizeof(path), sub);
+   gfx_surface_submit_path(gfx_surface_still(slot, TEXTURE_FILTER_LINEAR),
+         path, gfx_surface_wants_rgba());
+}
+
+static void gi_load_skin(const char *db)
+{
+   char path[PATH_MAX_LENGTH];
+   char name[32];
+   char file[300];
+   char sub[80];
+   void *buf   = NULL;
+   int64_t len = 0;
+   char *line;
+
+   strlcpy(file, db, sizeof(file));
+   path_remove_extension(file);
+   name[0] = '\0';
+   gi_lookup("stil.tsv", file, "", name, sizeof(name));
+   if (string_is_equal(name, gi_skin))
+      return;
+   gi_unload_skin();
+   if (!*name)
+      return;
+   snprintf(sub, sizeof(sub), "stil/%s.tsv", name);
+   gi_dir(path, sizeof(path), sub);
+   if (!path_is_valid(path) || !filestream_read_file(path, &buf, &len))
+      return;
+   memset(gi_rect, 0, sizeof(gi_rect));
+   for (line = (char*)buf; line && *line; )
+   {
+      char *next = strchr(line, '\n');
+      char *tab  = strchr(line, '\t');
+      if (next)
+         *next++ = '\0';
+      if (tab && (!next || tab < next))
+      {
+         int i, x, y, w, h;
+         *tab = '\0';
+         if (sscanf(tab + 1, "%d\t%d\t%d\t%d", &x, &y, &w, &h) == 4)
+            for (i = 0; i < GI_PIECES; i++)
+               if (string_is_equal(gi_piece_names[i], line))
+               {
+                  gi_rect[i].x = (short)x;
+                  gi_rect[i].y = (short)y;
+                  gi_rect[i].w = (short)w;
+                  gi_rect[i].h = (short)h;
+               }
+      }
+      line = next;
+   }
+   free(buf);
+   strlcpy(gi_skin, name, sizeof(gi_skin));
+   snprintf(sub, sizeof(sub), "stil/%s.png", name);
+   gi_submit(&gi_tex, sub);
+   snprintf(sub, sizeof(sub), "stil/%s-grund.png", name);
+   gi_submit(&gi_back, sub);
+}
+
+/* Who runs through the picture: by game, by genre, by console */
+static void gi_load_runner(const game_info_t *g)
+{
+   char name[32];
+   char sub[80];
+   name[0] = '\0';
+   if (*gi_skin && !gi_lookup("laeufer.tsv", *g->id ? g->id : "-", g->genre,
+         name, sizeof(name)))
+      gi_lookup("laeufer.tsv", gi_skin, gi_skin, name, sizeof(name));
+   if (string_is_equal(name, gi_runner))
+      return;
+   gfx_surface_free(gi_run);
+   gi_run = NULL;
+   strlcpy(gi_runner, name, sizeof(gi_runner));
+   if (!*name || string_is_equal(name, "-"))
+      return;
+   snprintf(sub, sizeof(sub), "stil/laeufer/%s.png", name);
+   gi_submit(&gi_run, sub);
+}
+
 void menu_game_info_select(const char *db_name, const char *content_path)
 {
    char key[512];
@@ -247,6 +418,8 @@ void menu_game_info_select(const char *db_name, const char *content_path)
    snprintf(key, sizeof(key), "%s|%s", db_name, stem);
    if (string_is_equal(key, gi_key))
       return;
+   if (!*gi_key)
+      gi_opened++;
    strlcpy(gi_key, key, sizeof(gi_key));
 
    slot = (retro_atomic_load_acquire_int(&gi_front) + 1) % 3;
@@ -258,12 +431,15 @@ void menu_game_info_select(const char *db_name, const char *content_path)
       gi_load_index(db_name);
       if (gi_read(g, stem))
          g->serial = ++gi_serial;
+      gi_load_skin(db_name);
+      gi_load_runner(g);
    }
    retro_atomic_store_release_int(&gi_front, slot);
 }
 
 void menu_game_info_reset(void)
 {
+   gi_unload_skin();
    free(gi_idx);
    free(gi_txt);
    gi_idx          = NULL;
@@ -297,6 +473,10 @@ static struct
    uint32_t font_gen;
    int width;
    int narrow;
+   unsigned opened;
+   retro_time_t t_open;
+   retro_time_t t_game;
+   float cover_w, cover_h;     /* kept while the next picture is on its way */
 } gi_draw;
 
 static int gi_width(const font_data_impl_t *f, const char *s, size_t len)
@@ -382,6 +562,429 @@ static int gi_section(const menu_game_info_view_t *v, const char *head,
    return y + (int)(24 * s);
 }
 
+/* Many pieces of one picture in one strip, which every driver takes in a
+ * single draw: gl reads the vertices, d3d11 too (one quad without them would
+ * always show the whole picture there). Origin of the vertices: bottom left. */
+#define GI_STRIP 1536
+static struct
+{
+   float vert[GI_STRIP * 2];
+   float tex[GI_STRIP * 2];
+   float col[GI_STRIP * 4];
+   unsigned num;
+   gfx_surface_t *surface;
+   float tw, th;
+} gi_strip;
+
+static void gi_flush(const menu_game_info_view_t *v)
+{
+   gfx_display_ctx_draw_t draw;
+   struct video_coords coords;
+   gfx_display_ctx_driver_t *dispctx = v->p_disp->dispctx;
+   uintptr_t texture = GFX_SURFACE_HANDLE(gi_strip.surface);
+
+   if (gi_strip.num && texture && dispctx && dispctx->draw)
+   {
+      gfx_display_flush_batch(v->p_disp);
+      coords.vertices      = gi_strip.num;
+      coords.vertex        = gi_strip.vert;
+      coords.tex_coord     = gi_strip.tex;
+      coords.lut_tex_coord = NULL;
+      coords.color         = gi_strip.col;
+      draw.pos             = VIDEO_POS_PACK(0, 0);
+      draw.dims            = v->video_dims;
+      draw.coords          = &coords;
+      draw.matrix_data     = v->matrix;
+      draw.texture         = texture;
+      draw.pipeline_id     = 0;
+      draw.scale_factor    = 1.0f;
+      draw.rotation        = 0.0f;
+      gfx_display_blend_begin(dispctx, v->userdata);
+      dispctx->draw(&draw, v->userdata, v->video_dims);
+      gfx_display_blend_end(dispctx, v->userdata);
+   }
+   gi_strip.num = 0;
+}
+
+static void gi_begin(gfx_surface_t *s, float tw, float th)
+{
+   gi_strip.surface = s;
+   gi_strip.num     = 0;
+   gi_strip.tw      = tw;
+   gi_strip.th      = th;
+}
+
+/* @sx .. @sh: in the picture; @x .. @h: on the screen, turned by @rot */
+static void gi_put(const menu_game_info_view_t *v, float sx, float sy,
+      float sw, float sh, float x, float y, float w, float h,
+      float rot, bool mirror, float alpha)
+{
+   int i, c;
+   float vw   = (float)VIDEO_SCALE_W(v->video_dims);
+   float vh   = (float)VIDEO_SCALE_H(v->video_dims);
+   float co   = 1.0f;
+   float si   = 0.0f;
+   float cx   = x + w * 0.5f;
+   float cy   = y + h * 0.5f;
+   float px[4], py[4], tu[4], tv[4];
+   unsigned n = gi_strip.num;
+
+   if (n + 6 > GI_STRIP || w <= 0.0f || h <= 0.0f || gi_strip.tw <= 0.0f)
+      return;
+   if (rot != 0.0f)
+   {
+      co = cosf(rot);
+      si = sinf(rot);
+   }
+   for (i = 0; i < 4; i++) /* bottom left, bottom right, top left, top right */
+   {
+      float dx = (i & 1) ? w * 0.5f : w * -0.5f;
+      float dy = (i & 2) ? h * -0.5f : h * 0.5f;
+      bool r   = ((i & 1) != 0) != mirror;
+      px[i]    = (cx + dx * co - dy * si) / vw;
+      py[i]    = 1.0f - (cy + dx * si + dy * co) / vh;
+      tu[i]    = (sx + (r ? sw : 0.0f)) / gi_strip.tw;
+      tv[i]    = (sy + ((i & 2) ? 0.0f : sh)) / gi_strip.th;
+   }
+   for (i = n ? -2 : 0; i < 4; i++)
+   {
+      /* two vertices without area lead over from the piece before */
+      if (i == -2)
+      {
+         gi_strip.vert[n * 2]     = gi_strip.vert[n * 2 - 2];
+         gi_strip.vert[n * 2 + 1] = gi_strip.vert[n * 2 - 1];
+         gi_strip.tex[n * 2]      = 0.0f;
+         gi_strip.tex[n * 2 + 1]  = 0.0f;
+      }
+      else
+      {
+         int k = i < 0 ? 0 : i;
+         gi_strip.vert[n * 2]     = px[k];
+         gi_strip.vert[n * 2 + 1] = py[k];
+         gi_strip.tex[n * 2]      = tu[k];
+         gi_strip.tex[n * 2 + 1]  = tv[k];
+      }
+      for (c = 0; c < 3; c++)
+         gi_strip.col[n * 4 + c]  = 1.0f;
+      gi_strip.col[n * 4 + 3]     = alpha * v->alpha;
+      n++;
+   }
+   gi_strip.num = n;
+}
+
+static void gi_piece(const menu_game_info_view_t *v, enum gi_piece p,
+      float x, float y, float s, float alpha)
+{
+   const gi_rect_t *r = &gi_rect[p];
+   gi_put(v, r->x, r->y, r->w, r->h, x, y, r->w * s, r->h * s, 0.0f, false, alpha);
+}
+
+/* The frame in nine pieces, corners in their own size */
+static void gi_frame(const menu_game_info_view_t *v, float x, float y,
+      float w, float h, float s, bool filled)
+{
+   const gi_rect_t *r = &gi_rect[GI_FRAME];
+   float e            = r->w * 0.36f;
+   float m            = r->w - e * 2.0f;
+   float d            = e * s;
+   int i, j;
+   for (j = 0; j < 3; j++)
+      for (i = 0; i < 3; i++)
+      {
+         if (!filled && i == 1 && j == 1)
+            continue;
+         gi_put(v, r->x + (i == 0 ? 0.0f : i == 1 ? e : e + m),
+               r->y + (j == 0 ? 0.0f : j == 1 ? e : e + m),
+               i == 1 ? m : e, j == 1 ? m : e,
+               x + (i == 0 ? 0.0f : i == 1 ? d : w - d),
+               y + (j == 0 ? 0.0f : j == 1 ? d : h - d),
+               i == 1 ? w - d * 2.0f : d, j == 1 ? h - d * 2.0f : d,
+               0.0f, false, 1.0f);
+      }
+}
+
+/* 0 to 1 with a little too much in between */
+static float gi_bounce(float t)
+{
+   if (t <= 0.0f)
+      return 0.0f;
+   if (t >= 1.0f)
+      return 1.0f;
+   t -= 1.0f;
+   return 1.0f + 2.4f * t * t * t + 1.4f * t * t;
+}
+
+static float gi_fact(const menu_game_info_view_t *v, enum gi_piece p,
+      const char *val, float x, float y, float s, bool text)
+{
+   float w  = gi_rect[p].w * s;
+   float w2;
+   if (!*val)
+      return x;
+   w2 = (float)gi_width(v->font_big, val, strlen(val));
+   if (text)
+      gi_text(v, v->font_big, val, (int)(x + 3.0f * s), (int)(y + 30.0f * s), 0xFFFFFF);
+   else
+      gi_piece(v, p, x, y, s, 1.0f);
+   return x + (w > w2 ? w : w2) + 44.0f * s;
+}
+
+static void gi_picture(const menu_game_info_view_t *v, gfx_thumbnail_t *t,
+      float cx, float y, float mw, float mh, float *w, float *h, bool draw)
+{
+   *w = *h = 0.0f;
+   if (t->status != GFX_THUMBNAIL_STATUS_AVAILABLE)
+      return;
+   gfx_thumbnail_get_draw_dimensions(t,
+         VIDEO_SCALE_PACK((unsigned)mw, (unsigned)mh), 1.0f, w, h);
+   if (draw)
+      gfx_thumbnail_draw(v->userdata, v->video_dims, t, cx - *w * 0.5f, y,
+            VIDEO_SCALE_PACK((unsigned)*w, (unsigned)*h),
+            GFX_THUMBNAIL_ALIGN_CENTRE, v->alpha, 1.0f, NULL);
+}
+
+/* The page in the dress of its console */
+static void gi_draw_skin(const menu_game_info_view_t *v)
+{
+   const game_info_t *g = &gi_draw.g;
+   float vw   = (float)VIDEO_SCALE_W(v->video_dims);
+   float s    = (float)VIDEO_SCALE_H(v->video_dims) / 1080.0f;
+   float top  = (float)v->top;
+   float bot  = (float)v->bottom;
+   retro_time_t now = cpu_features_get_time_usec();
+   float t    = (float)(now - gi_draw.t_open) / 1000000.0f; /* since opened */
+   float tg   = (float)(now - gi_draw.t_game) / 1000000.0f; /* since this game */
+   float left = 50.0f * s;
+   float lw   = 460.0f * s;
+   float rx   = left + lw + 40.0f * s;
+   float rw   = vw - rx - 50.0f * s;
+   float in1  = (1.0f - gi_bounce(t / 0.45f)) * -(left + lw + 40.0f * s);
+   float in2  = (1.0f - gi_bounce((t - 0.08f) / 0.45f)) * (rw + 80.0f * s);
+   float y, cw, ch, sw, sh, ty, h, x;
+   float ly, lh;
+   uint32_t accent = 0xFFE27A;
+   int i, pass;
+   bool rated = *g->rating[0] != '\0';
+   float lh_t = v->font_text->line_height * 1.16f;
+
+   if (GFX_SURFACE_HANDLE(gi_back))
+   {
+      gi_begin(gi_back, 1.0f, 1.0f);
+      gi_put(v, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, top, vw, bot - top, 0.0f, false, 1.0f);
+      gi_flush(v);
+   }
+
+   /* Sparks in the sky */
+   gi_begin(gi_tex, (float)VIDEO_SCALE_W(gi_tex->dims), (float)VIDEO_SCALE_H(gi_tex->dims));
+   for (i = 0; i < 14; i++)
+   {
+      float a = sinf(t * (1.1f + (i % 5) * 0.23f) + i * 1.9f);
+      if (a > 0.15f)
+         gi_piece(v, GI_SPARK, vw * (float)((i * 379 + 83) % 1000) / 1000.0f,
+               top + (bot - top) * (0.02f + (float)((i * 217 + 40) % 1000) / 1000.0f * 0.6f),
+               s * (0.6f + 0.5f * a), a);
+   }
+   gi_flush(v);
+
+   /* The runner, behind the panels, over the ground */
+   if (gi_run && GFX_SURFACE_HANDLE(gi_run))
+   {
+      float tw   = (float)VIDEO_SCALE_W(gi_run->dims);
+      float th   = (float)VIDEO_SCALE_H(gi_run->dims);
+      float fw   = tw / 6.0f;
+      float tr   = tg - 0.9f;
+      float lap  = tr >= 0.0f ? floorf(tr / 11.0f) : 0.0f;
+      float at   = (tr - lap * 11.0f) / 3.6f;
+      bool back  = ((int)lap & 1) != 0;
+      if (tr >= 0.0f && at < 1.0f)
+      {
+         float span  = vw + fw * s * 2.0f;
+         float px    = back ? vw + fw * s - at * span : at * span - fw * s;
+         int frame   = (int)(tr * 13.0f) % 6;
+         float up    = 14.0f * s;
+         if (!strncmp(gi_runner, "flug-", 5))
+            up      += (90.0f + 26.0f * sinf(tr * 2.7f)) * s;
+         gi_begin(gi_run, tw, th);
+         gi_put(v, fw * frame, 0.0f, fw, th, px, bot - th * s - up,
+               fw * s, th * s, 0.0f, back, 1.0f);
+         gi_flush(v);
+      }
+   }
+
+   gi_begin(gi_tex, (float)VIDEO_SCALE_W(gi_tex->dims), (float)VIDEO_SCALE_H(gi_tex->dims));
+
+   /* Sizes first: frames go into one draw, letters and pictures on top */
+   gi_picture(v, v->cover, 0.0f, 0.0f, lw - 60.0f * s, 300.0f * s, &cw, &ch, false);
+   if (v->cover->status == GFX_THUMBNAIL_STATUS_PENDING)
+   {
+      cw = gi_draw.cover_w;
+      ch = gi_draw.cover_h;
+   }
+   gi_draw.cover_w = cw;
+   gi_draw.cover_h = ch;
+   y  = top + 34.0f * s;
+   if (ch > 0.0f)
+      gi_frame(v, left + in1 + (lw - cw) * 0.5f - 22.0f * s, y,
+            cw + 44.0f * s, ch + 44.0f * s, s, true);
+   ly = ch > 0.0f ? y + ch + 44.0f * s + 20.0f * s : y;
+   lh = bot - 18.0f * s - ly;
+   if (lh > 480.0f * s)
+   {
+      if (!(ch > 0.0f))
+         ly += (lh - 480.0f * s) * 0.5f;
+      lh  = 480.0f * s;
+   }
+   if (g->level)
+      gi_frame(v, left + in1, ly, lw, lh, s, true);
+
+   gi_frame(v, rx + in2, y, rw, 114.0f * s, s, true);
+   ty = y + 126.0f * s;
+   if (rated)
+   {
+      gi_frame(v, rx + in2, ty, rw, 104.0f * s, s, true);
+      ty += 116.0f * s;
+   }
+   h  = 50.0f * s;
+   if (gi_draw.why.num)
+      h += 34.0f * s + gi_draw.why.num * lh_t + (gi_draw.text.num ? 16.0f * s : 0.0f);
+   if (gi_draw.text.num)
+      h += 34.0f * s + gi_draw.text.num * lh_t;
+   if (gi_draw.why.num || gi_draw.text.num)
+      gi_frame(v, rx + in2, ty, rw, h, s, true);
+
+   /* A picture of the game where nothing else is */
+   sw = sh = 0.0f;
+   {
+      float room = bot - 18.0f * s - (ty + h + 18.0f * s) - 44.0f * s;
+      if (room > 150.0f * s)
+      {
+         if (room > 270.0f * s)
+            room = 270.0f * s;
+         gi_picture(v, v->title, 0.0f, 0.0f, 420.0f * s, room, &sw, &sh, false);
+         if (sh > 0.0f)
+            gi_frame(v, rx + in2 + rw - sw - 44.0f * s, bot - 18.0f * s - sh - 44.0f * s,
+                  sw + 44.0f * s, sh + 44.0f * s, s, true);
+      }
+   }
+
+   /* Signs, then the letters over them */
+   for (pass = 0; pass < 2; pass++)
+   {
+      bool text = pass == 1;
+      float tx  = rx + in2 + 40.0f * s;
+      float yy;
+
+      if (text)
+         gi_flush(v);
+      x = gi_fact(v, GI_S_YEAR,    g->year,    tx, y + 26.0f * s, s, text);
+      x = gi_fact(v, GI_S_GENRE,   g->genre,   x,  y + 26.0f * s, s, text);
+      x = gi_fact(v, GI_S_PLAYERS, g->players, x,  y + 26.0f * s, s, text);
+      if (*g->modes)
+      {
+         float w = (float)gi_width(v->font_big, g->modes, strlen(g->modes));
+         if (x + w < rx + in2 + rw - 20.0f * s)
+            x = gi_fact(v, GI_S_MODES, g->modes, x, y + 26.0f * s, s, text);
+      }
+      if (*g->maker)
+      {
+         float w = (float)gi_width(v->font_big, g->maker, strlen(g->maker));
+         if (x + w < rx + in2 + rw - 20.0f * s)
+            gi_fact(v, GI_S_MAKER, g->maker, x, y + 26.0f * s, s, text);
+      }
+      if (rated)
+      {
+         float ry = y + 126.0f * s;
+         if (!text)
+            gi_piece(v, GI_S_RATING, tx, ry + 40.0f * s, s, 1.0f);
+         x = tx + gi_rect[GI_S_RATING].w * s + 50.0f * s;
+         for (i = 0; text && i < 2 && *g->rating[i]; i++)
+         {
+            int w  = gi_width(v->font_big, g->rating[i], strlen(g->rating[i]));
+            int w2 = gi_width(v->font_small, g->rating_by[i], strlen(g->rating_by[i]));
+            gi_text(v, v->font_big, g->rating[i], (int)x, (int)(ry + 24.0f * s), accent);
+            gi_text(v, v->font_small, g->rating_by[i], (int)x,
+                  (int)(ry + 54.0f * s), 0xD9DBE6);
+            x += (w > w2 ? w : w2) + 56.0f * s;
+         }
+      }
+      yy = ty + 26.0f * s;
+      if (gi_draw.why.num)
+      {
+         if (!text)
+            gi_piece(v, GI_S_WHY, tx, yy, s, 1.0f);
+         yy += 32.0f * s;
+         for (i = 0; i < gi_draw.why.num; i++, yy += lh_t)
+            if (text)
+               gi_text(v, v->font_text, gi_draw.why.line[i], (int)tx, (int)yy, 0xFFFFFF);
+         yy += 16.0f * s;
+      }
+      if (gi_draw.text.num)
+      {
+         if (!text)
+            gi_piece(v, GI_S_TEXT, tx, yy, s, 1.0f);
+         yy += 32.0f * s;
+         for (i = 0; i < gi_draw.text.num; i++, yy += lh_t)
+            if (text)
+               gi_text(v, v->font_text, gi_draw.text.line[i], (int)tx, (int)yy, 0xFFFFFF);
+      }
+      if (g->level && text)
+         for (i = 0; i < gi_draw.level.num; i++)
+         {
+            const char *l = gi_draw.level.line[i];
+            gi_text(v, v->font_small, l,
+                  (int)(left + in1 + (lw - gi_width(v->font_small, l, strlen(l))) * 0.5f),
+                  (int)(ly + lh - 76.0f * s + i * v->font_small->line_height * 1.1f), 0xE4E6F0);
+         }
+      if (g->level && !text)
+      {
+         const gi_rect_t *f = &gi_rect[GI_FACE + g->level - 1];
+         const gi_rect_t *n = &gi_rect[GI_NAME + g->level - 1];
+         float room = lh - 236.0f * s;  /* sign, lamps, name, two lines */
+         float fs   = room / (float)(f->h ? f->h : 1);
+         float pop  = gi_bounce((tg - 0.1f) / 0.4f);
+         float beat = sinf(tg * (2.6f + g->level * 0.9f));
+         float fx, fy, k;
+         if (fs > s)
+            fs = s;
+         if (fs < 0.0f)
+            fs = 0.0f;
+         k  = fs * (0.25f + 0.75f * pop);
+         fx = left + in1 + lw * 0.5f;
+         fy = ly + 58.0f * s + room;      /* the feet */
+         gi_piece(v, GI_S_LEVEL, fx - gi_rect[GI_S_LEVEL].w * s * 0.5f,
+               ly + 24.0f * s, s, 1.0f);
+         {
+            float w = f->w * k * (1.0f - beat * 0.018f);
+            float o = f->h * k * (1.0f + beat * 0.025f);
+            /* the end boss cannot stand still, the veteran can */
+            float q = g->level == 5 ? sinf(t * 31.0f) * 1.6f * s
+                    : g->level == 4 ? sinf(t * 43.0f) * 2.2f * s : 0.0f;
+            gi_put(v, f->x, f->y, f->w, f->h, fx - w * 0.5f + q, fy - o, w, o,
+                  g->level == 2 ? beat * 0.03f : 0.0f, false, pop > 1.0f ? 1.0f : pop);
+         }
+         for (i = 0; i < GI_LEVELS; i++)
+         {
+            const gi_rect_t *b = &gi_rect[i < g->level ? GI_FULL + i : GI_EMPTY];
+            float p  = gi_bounce((tg - 0.35f - i * 0.09f) / 0.3f);
+            float bx = fx + (i - 2) * 48.0f * s;
+            if (i >= g->level)
+               p = 1.0f;
+            gi_put(v, b->x, b->y, b->w, b->h, bx - b->w * s * p * 0.5f,
+                  fy + 30.0f * s - b->h * s * p * 0.5f, b->w * s * p, b->h * s * p,
+                  0.0f, false, 1.0f);
+         }
+         gi_put(v, n->x, n->y, n->w, n->h, fx - n->w * s * 0.5f, fy + 56.0f * s,
+               n->w * s, n->h * s, 0.0f, false, 1.0f);
+      }
+   }
+   if (ch > 0.0f)
+      gi_picture(v, v->cover, left + in1 + lw * 0.5f, y + 22.0f * s,
+            lw - 60.0f * s, 300.0f * s, &cw, &ch, true);
+   if (sh > 0.0f)
+      gi_picture(v, v->title, rx + in2 + rw - 22.0f * s - sw * 0.5f,
+            bot - 40.0f * s - sh, 420.0f * s, sh, &sw, &sh, true);
+}
+
 void menu_game_info_draw(const menu_game_info_view_t *v)
 {
    const game_info_t *front = &gi_slot[retro_atomic_load_acquire_int(&gi_front)];
@@ -396,14 +999,19 @@ void menu_game_info_draw(const menu_game_info_view_t *v)
    int i, col, cx;
    uint32_t accent;
    const game_info_t *g;
+   bool skin     = *gi_skin && gi_tex && GFX_SURFACE_HANDLE(gi_tex);
 
    if (vw < 640 || width < 200)
       return;
+   if (skin)
+      width      = (int)((float)vw - 688.0f * s);
 
    if (     front->serial != gi_draw.g.serial
          || gi_draw.font_gen != font_driver_get_generation()
          || gi_draw.width    != width)
    {
+      if (front->serial != gi_draw.g.serial || gi_draw.opened != gi_opened)
+         gi_draw.t_game = cpu_features_get_time_usec();
       gi_draw.g        = *front;
       gi_draw.width    = width;
       gi_draw.narrow   = width / 2 - (int)(30 * s);
@@ -411,9 +1019,20 @@ void menu_game_info_draw(const menu_game_info_view_t *v)
       gi_wrap(&gi_draw.why,   v->font_text,  gi_draw.g.why,        width, 4);
       gi_wrap(&gi_draw.text,  v->font_text,  gi_draw.g.text,       width, GI_LINES);
       gi_wrap(&gi_draw.level, v->font_small, gi_draw.g.level_text,
-            *gi_draw.g.rating[0] ? gi_draw.narrow : width, 2);
+            skin ? (int)(390.0f * s) : *gi_draw.g.rating[0] ? gi_draw.narrow : width, 2);
+   }
+   if (gi_draw.opened != gi_opened)
+   {
+      gi_draw.opened = gi_opened;
+      gi_draw.t_open = cpu_features_get_time_usec();
+      gi_draw.t_game = gi_draw.t_open;
    }
    g = &gi_draw.g;
+   if (skin && g->serial)
+   {
+      gi_draw_skin(v);
+      return;
+   }
 
    /* Night, with the light of the system on the left */
    {
