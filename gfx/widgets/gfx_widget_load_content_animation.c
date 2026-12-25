@@ -201,6 +201,7 @@ static gfx_widget_load_content_animation_state_t p_w_load_content_animation_st =
 #define KINO_LOAD_FADE_OUT_US  380000
 #define KINO_LOAD_AFTER_US     500000
 #define KINO_LOAD_AFTER_FRAMES 12
+#define KINO_LOAD_FREE_FRAMES  20
 #define KINO_LAUNCH_US         480000
 #define KINO_LAUNCH_HOLD_US    4000000
 
@@ -213,6 +214,8 @@ static struct
    retro_time_t loaded;    /* load seen through; 0 before */
    retro_time_t out;       /* fade out began; 0 before */
    unsigned frames;        /* since loaded */
+   unsigned free_in;       /* main steps until the textures go */
+   bool has_cover;
    float color[3];
    bool active;
    void (*launch)(void);   /* another app is started once the card is up */
@@ -246,16 +249,19 @@ static void kino_load_textures(void)
    menu_system_style_path(path, sizeof(path), file);
    gfx_surface_submit_file(gfx_surface_still(&kino_load.art,
          TEXTURE_FILTER_LINEAR), path, rgba);
-   if (*kino_load.cover_path && path_is_valid(kino_load.cover_path))
+   kino_load.has_cover = *kino_load.cover_path && path_is_valid(kino_load.cover_path);
+   if (kino_load.has_cover)
       gfx_surface_submit_file(gfx_surface_still(&kino_load.cover,
             TEXTURE_FILTER_MIPMAP_LINEAR), kino_load.cover_path, rgba);
 }
 
+/* The video thread may still draw a frame of the card: its textures go
+ * some frames later, in the main step. */
 static void kino_load_stop(void)
 {
-   kino_load.active = false;
-   kino_load.launch = NULL;
-   kino_load_free_textures();
+   kino_load.active  = false;
+   kino_load.launch  = NULL;
+   kino_load.free_in = KINO_LOAD_FREE_FRAMES;
 }
 
 /* The card is up but not yet to be seen in full: the load waits. */
@@ -265,12 +271,17 @@ bool gfx_widget_load_content_covering(void)
       && cpu_features_get_time_usec() - kino_load.start < KINO_LOAD_READY_US;
 }
 
-/* Main thread, once per frame */
-static void kino_load_iterate(void)
+/* Main thread, once per frame, also when the video thread draws and
+ * iterates the widgets: starting another app and freeing are its own. */
+void gfx_widget_load_content_main_step(void)
 {
    retro_time_t now;
    if (!kino_load.active)
+   {
+      if (kino_load.free_in && !--kino_load.free_in)
+         kino_load_free_textures();
       return;
+   }
    now = cpu_features_get_time_usec();
    if (kino_load.launch)
    {
@@ -362,7 +373,7 @@ static void kino_load_frame(video_frame_info_t *video_info,
    unsigned height   = VIDEO_SCALE_H(dims);
    void *userdata    = video_info->userdata;
    uintptr_t base    = GFX_SURFACE_HANDLE(kino_load.base);
-   uintptr_t cover   = GFX_SURFACE_HANDLE(kino_load.cover);
+   uintptr_t cover   = kino_load.has_cover ? GFX_SURFACE_HANDLE(kino_load.cover) : 0;
    uintptr_t art     = GFX_SURFACE_HANDLE(kino_load.art);
    float unit        = (float)height / 1080.0f;
    float alpha       = kino_load.out
@@ -589,6 +600,7 @@ bool gfx_widget_start_launch_card(const char *label, const char *db_name,
    return true;
 }
 #else
+void gfx_widget_load_content_main_step(void) { }
 bool gfx_widget_load_content_covering(void) { return false; }
 bool gfx_widget_start_launch_card(const char *label, const char *db_name,
       void (*launch)(void)) { return false; }
@@ -1192,9 +1204,6 @@ static void gfx_widget_load_content_animation_iterate(void *user_data,
 
    gfx_widget_load_content_animation_apply_pending();
 
-#if defined(HAVE_MENU) && defined(HAVE_OZONE)
-   kino_load_iterate();
-#endif
    if (state->status == GFX_WIDGET_LOAD_CONTENT_BEGIN)
    {
       dispgfx_widget_t *p_dispwidget       = (dispgfx_widget_t*)user_data;
@@ -1645,6 +1654,8 @@ static void gfx_widget_load_content_animation_free(void)
    gfx_widget_load_content_animation_reset();
 #if defined(HAVE_MENU) && defined(HAVE_OZONE)
    kino_load_stop();
+   kino_load.free_in = 0;
+   kino_load_free_textures();
 #endif
 }
 

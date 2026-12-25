@@ -8694,6 +8694,7 @@ static enum runloop_state_enum runloop_check_state(
       bool video_is_fullscreen    = settings->bools.video_fullscreen
                                  || rarch_force_fullscreen;
 
+      gfx_widget_load_content_main_step();
 #ifdef HAVE_THREADS
       /* Under the threaded video wrapper the worker lays out,
        * animates and iterates the widgets (gfx_widgets_worker_step());
