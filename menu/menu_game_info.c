@@ -89,7 +89,8 @@ typedef struct
 } gi_dress_t;
 
 static gi_dress_t gi_page;         /* the page about a game */
-static gi_dress_t gi_game;         /* the game that loads or rests */
+static gi_dress_t gi_game;         /* the game that loads */
+static gi_dress_t gi_rest;         /* the game that rests under the menu */
 static const gi_dress_t *gi_d = &gi_page; /* drawing thread: the one in use */
 static unsigned gi_opened;         /* counts the openings of the page */
 
@@ -513,6 +514,7 @@ void menu_game_info_tick(void)
 
 static void ti_end(void);
 void menu_dress_free(void);
+static void gi_rest_end(void);
 
 void menu_game_info_context_destroy(void)
 {
@@ -520,6 +522,7 @@ void menu_game_info_context_destroy(void)
    menu_game_info_reset();
    ti_end();
    menu_dress_free();
+   gi_rest_end();
    for (i = 0; i < GI_OLD; i++)
    {
       gfx_surface_free(gi_old[i].surface);
@@ -1533,7 +1536,7 @@ bool menu_title_draw(const menu_game_info_view_t *v, float *cards)
 
 /* ---- the dress around a game that loads or rests ---- */
 
-bool menu_dress_load(const char *art, const char *content)
+static bool gi_dress_load(gi_dress_t *d, const char *art, const char *content, int *level)
 {
    static const struct { const char *art, *skin, *db; } console[] = {
       {"snes", "snes",  "Nintendo - Super Nintendo Entertainment System"},
@@ -1561,11 +1564,11 @@ bool menu_dress_load(const char *art, const char *content)
          break;
    if (i == ARRAY_SIZE(console))
    {
-      menu_dress_free();
+      gi_unload_skin(d);
       return false;
    }
-   gi_load_skin_name(&gi_game, console[i].skin);
-   if (!*gi_game.skin)
+   gi_load_skin_name(d, console[i].skin);
+   if (!*d->skin)
       return false;
    memset(&g, 0, sizeof(g));
    if (content && *content)
@@ -1584,8 +1587,15 @@ bool menu_dress_load(const char *art, const char *content)
          gi_db[0]   = '\0';
       }
    }
-   gi_load_runner(&gi_game, &g);
+   gi_load_runner(d, &g);
+   if (level)
+      *level = g.level;
    return true;
+}
+
+bool menu_dress_load(const char *art, const char *content)
+{
+   return gi_dress_load(&gi_game, art, content, NULL);
 }
 
 void menu_dress_free(void)
@@ -1593,9 +1603,9 @@ void menu_dress_free(void)
    gi_unload_skin(&gi_game);
 }
 
-bool menu_dress_backdrop(const menu_game_info_view_t *v, float t, float alpha)
+static bool gi_dress_backdrop(const gi_dress_t *d, const menu_game_info_view_t *v, float alpha)
 {
-   gfx_surface_t *back = GI_TAKE(gi_game.back);
+   gfx_surface_t *back = GI_TAKE(((gi_dress_t*)d)->back);
    float vw = (float)VIDEO_SCALE_W(v->video_dims);
    float vh = (float)VIDEO_SCALE_H(v->video_dims);
    float tw, th, sw;
@@ -1612,10 +1622,10 @@ bool menu_dress_backdrop(const menu_game_info_view_t *v, float t, float alpha)
    return true;
 }
 
-/* Through the picture once in @cross seconds, the feet @up above the lower edge */
-void menu_dress_runner(const menu_game_info_view_t *v, float t, float cross, float up, float alpha)
+/* Through the picture in @cross seconds, @every so often, the feet @up above the lower edge */
+static void gi_dress_runner(const gi_dress_t *d, const menu_game_info_view_t *v, float t, float cross, float every, float up, float alpha)
 {
-   gfx_surface_t *run = GI_TAKE(gi_game.run);
+   gfx_surface_t *run = GI_TAKE(((gi_dress_t*)d)->run);
    float vw = (float)VIDEO_SCALE_W(v->video_dims);
    float vh = (float)VIDEO_SCALE_H(v->video_dims);
    float s  = vh / 1080.0f;
@@ -1625,9 +1635,11 @@ void menu_dress_runner(const menu_game_info_view_t *v, float t, float cross, flo
    tw = (float)VIDEO_SCALE_W(run->dims);
    th = (float)VIDEO_SCALE_H(run->dims);
    fw = tw / 6.0f;
-   at = t / cross - floorf(t / cross);
+   at = (t - floorf(t / every) * every) / cross;
+   if (at >= 1.0f)
+      return;
    up = up * s;
-   if (!strncmp(gi_game.runner, "flug-", 5))
+   if (!strncmp(d->runner, "flug-", 5))
       up += (70.0f + 24.0f * sinf(t * 2.7f)) * s;
    gi_begin(run, tw, th);
    gi_put(v, fw * ((int)(t * 13.0f) % 6), 0.0f, fw, th, at * (vw + fw * s * 2.0f) - fw * s,
@@ -1635,14 +1647,14 @@ void menu_dress_runner(const menu_game_info_view_t *v, float t, float cross, flo
    gi_flush(v);
 }
 
-bool menu_dress_frame(const menu_game_info_view_t *v, float x, float y, float w, float h, float alpha)
+static bool gi_dress_frame(const gi_dress_t *d, const menu_game_info_view_t *v, float x, float y, float w, float h, float alpha)
 {
-   gfx_surface_t *tex = GI_TAKE(gi_game.tex);
+   gfx_surface_t *tex = GI_TAKE(((gi_dress_t*)d)->tex);
    menu_game_info_view_t f = *v;
    if (!GFX_SURFACE_HANDLE(tex))
       return false;
    f.alpha = alpha;
-   gi_d    = &gi_game;
+   gi_d    = d;
    gi_begin(tex, (float)VIDEO_SCALE_W(tex->dims), (float)VIDEO_SCALE_H(tex->dims));
    gi_frame(&f, x, y, w, h, (float)VIDEO_SCALE_H(v->video_dims) / 1080.0f, true);
    gi_flush(&f);
@@ -1652,4 +1664,142 @@ bool menu_dress_frame(const menu_game_info_view_t *v, float x, float y, float w,
 uint32_t menu_dress_accent(void)
 {
    return gi_game.accent;
+}
+
+bool menu_dress_backdrop(const menu_game_info_view_t *v, float alpha)
+{
+   return gi_dress_backdrop(&gi_game, v, alpha);
+}
+
+void menu_dress_runner(const menu_game_info_view_t *v, float t, float cross, float up, float alpha)
+{
+   gi_dress_runner(&gi_game, v, t, cross, cross, up, alpha);
+}
+
+bool menu_dress_frame(const menu_game_info_view_t *v, float x, float y, float w, float h, float alpha)
+{
+   return gi_dress_frame(&gi_game, v, x, y, w, h, alpha);
+}
+
+/* ---- the menu over a game: it rests in the world of its console ---- */
+
+static char gi_rest_key[PATH_MAX_LENGTH];
+static gfx_surface_t *gi_rest_sign;
+static int gi_rest_level;
+static retro_time_t gi_rest_since;
+
+/* The console by the core that runs; some cores are several machines */
+static const char *gi_core_art(const char *core, const char *content)
+{
+   static const char * const cores[][2] = {
+      {"snes9x", "snes"}, {"nestopia", "nes"}, {"mupen64plus", "n64"}, {"gambatte", "gb"},
+      {"mgba", "gba"}, {"desmume", "ds"}, {"melonds", "ds"}, {"swanstation", "ps1"},
+      {"ppsspp", "psp"}, {"genesis_plus_gx", "md"}, {"picodrive", "32x"}, {"flycast", "dc"},
+      {"fbneo", "arc"}, {"fbalpha", "arc"}, {"mame", "arc"}, {"stella", "a26"},
+      {"prosystem", "a78"}, {"handy", "lynx"}, {"dolphin", "gc"}};
+   const char *base = path_basename(core);
+   const char *ext  = path_get_extension(content);
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(cores); i++)
+      if (!strncmp(base, cores[i][0], strlen(cores[i][0])))
+      {
+         if (string_is_equal(cores[i][1], "md") && (string_is_equal_noncase(ext, "sms")
+                  || strstr(content, "MasterSystem")))
+            return "ms";
+         return cores[i][1];
+      }
+   return "";
+}
+
+static const char *gi_rest_art = "";
+
+const char *menu_rest_art(void)
+{
+   return gi_rest_art;
+}
+
+static void gi_rest_end(void)
+{
+   gi_rest_art    = "";
+   gi_unload_skin(&gi_rest);
+   gi_retire(&gi_rest_sign);
+   gi_rest_key[0] = '\0';
+}
+
+void menu_rest_render(bool on, const char *core, const char *content)
+{
+   char sub[64];
+   if (!on || !core || !*core || !content)
+   {
+      if (*gi_rest_key)
+         gi_rest_end();
+      return;
+   }
+   if (string_is_equal(gi_rest_key, content) || (!*content && *gi_rest_key))
+      return;
+   strlcpy(gi_rest_key, *content ? content : "-", sizeof(gi_rest_key));
+   gi_rest_level = 0;
+   gi_rest_since = cpu_features_get_time_usec();
+   if (!gi_dress_load(&gi_rest, gi_core_art(core, content), content, &gi_rest_level))
+      return;
+   gi_rest_art = gi_core_art(core, content);
+   snprintf(sub, sizeof(sub), "titel/pause-%s.png", gi_rest.skin);
+   gi_submit(&gi_rest_sign, sub);
+}
+
+bool menu_rest_ready(void)
+{
+   gfx_surface_t *back = GI_TAKE(gi_rest.back);
+   gfx_surface_t *tex  = GI_TAKE(gi_rest.tex);
+   return GFX_SURFACE_HANDLE(back) && GFX_SURFACE_HANDLE(tex);
+}
+
+void menu_rest_draw(const menu_game_info_view_t *v, float x, float y, float w, float h,
+      bool side)
+{
+   gfx_surface_t *sign = GI_TAKE(gi_rest_sign);
+   gfx_surface_t *tex  = GI_TAKE(gi_rest.tex);
+   float vw   = (float)VIDEO_SCALE_W(v->video_dims);
+   float vh   = (float)VIDEO_SCALE_H(v->video_dims);
+   float s    = vh / 1080.0f;
+   float t    = (float)(cpu_features_get_time_usec() - gi_rest_since) / 1000000.0f;
+   float left = x + w + 24.0f * s;
+   float room = vw - left - 24.0f * s;
+   float mid  = left + room * 0.5f;
+   int i;
+
+   gi_dress_backdrop(&gi_rest, v, v->alpha);
+   gi_dress_runner(&gi_rest, v, t - 1.2f, 4.5f, 14.0f, 96.0f, v->alpha);
+   gi_dress_frame(&gi_rest, v, x, y, w, h, v->alpha);
+   if (!side)
+      return;
+   if (GFX_SURFACE_HANDLE(tex))
+   {
+      /* who has reached this level of the game waits */
+      const gi_rect_t *f = &gi_rest.rect[GI_FACE + (gi_rest_level ? gi_rest_level : 2) - 1];
+      float beat = sinf(t * 2.4f);
+      float k    = 1.25f * s * (0.3f + 0.7f * gi_bounce((t - 0.15f) / 0.4f));
+      float fw   = f->w * k * (1.0f - beat * 0.018f);
+      float fh   = f->h * k * (1.0f + beat * 0.025f);
+      gi_begin(tex, (float)VIDEO_SCALE_W(tex->dims), (float)VIDEO_SCALE_H(tex->dims));
+      gi_put(v, f->x, f->y, f->w, f->h, mid - fw * 0.5f, vh - 112.0f * s - fh, fw, fh, 0.0f, false, 1.0f);
+      gi_flush(v);
+   }
+   if (GFX_SURFACE_HANDLE(sign))
+   {
+      float tw = (float)VIDEO_SCALE_W(sign->dims) / 5.0f;
+      float th = (float)VIDEO_SCALE_H(sign->dims);
+      float z  = room / (tw * 5.0f);
+      if (z > 0.72f * s)
+         z = 0.72f * s;
+      gi_begin(sign, tw * 5.0f, th);
+      for (i = 0; i < 5; i++)
+      {
+         float in = gi_bounce((t - i * 0.05f) / 0.35f);
+         gi_put(v, tw * i, 0.0f, tw, th, mid + ((float)i - 2.5f) * tw * z,
+               150.0f * s + sinf(t * 2.0f - i * 0.6f) * 9.0f * s - (1.0f - in) * 420.0f * s,
+               tw * z, th * z, 0.0f, false, 1.0f);
+      }
+      gi_flush(v);
+   }
 }

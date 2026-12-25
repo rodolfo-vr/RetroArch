@@ -33,6 +33,8 @@ void menu_system_style_load(void);
 /* @playlist: a playlist's file name or path, with or without ".lpl".
  * NULL when the table has no such row. Main thread. */
 const menu_system_style_t *menu_system_style_find(const char *playlist);
+/* The first row with this picture. Main thread. */
+const menu_system_style_t *menu_system_style_by_art(const char *art);
 /* assets/ozone/kino/@file */
 void menu_system_style_path(char *s, size_t len, const char *file);
 
