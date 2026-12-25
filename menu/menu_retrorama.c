@@ -15,6 +15,7 @@
 #include <string/stdstring.h>
 
 #include "menu_retrorama.h"
+#include "menu_game_info.h"
 #include "menu_input.h"
 #include "../retrorama.h"
 #include "../runloop.h"
@@ -720,20 +721,28 @@ void menu_goals_draw(const menu_retrorama_view_t *v, float alpha, uint32_t accen
    char b[32];
    float s = rr_s(v);
    int i;
+   int sign      = 0;
+   float clock   = 0.0f;
+   bool dress    = menu_game_info_band(&sign, &accent, &clock);
    g       = rr_goals_slot[retro_atomic_load_acquire_int(&rr_goals_front)];
    if (g.all)
    {
       int x = (int)(590 * s), y = (int)(712 * s);
-      rr_text(v, v->font_small, "ERFOLGE", x, y, accent, alpha, 0);
+      if (!dress)
+      {
+         rr_text(v, v->font_small, "ERFOLGE", x, y, accent, alpha, 0);
+         sign = (int)(rr_width(v->font_small, "ERFOLGE") / s);
+      }
       snprintf(b, sizeof(b), "%d / %d", g.done, g.all);
-      rr_text(v, v->font_small, b, x + rr_width(v->font_small, "ERFOLGE") + (int)(16 * s), y, 0xFFFFFF, alpha, 0);
+      rr_text(v, v->font_small, b, x + (int)((sign + 16) * s), y, 0xFFFFFF, alpha, 0);
       for (i = 0; i < g.num_goals; i++)
          rr_pic(v, g.g[i].badge, x + (int)((i % 4) * 112 * s), (int)((750 + (i / 4) * 112) * s), (int)(96 * s), alpha);
    }
    if (g.num_ch)
    {
       int x = (int)(1080 * s), w = (int)(770 * s);
-      rr_text(v, v->font_small, "CHALLENGES", x, (int)(712 * s), accent, alpha, 0);
+      if (!dress)
+         rr_text(v, v->font_small, "CHALLENGES", x, (int)(712 * s), accent, alpha, 0);
       for (i = 0; i < g.num_ch; i++)
       {
          int y = (int)((748 + i * 58) * s), h = (int)(54 * s), d = (int)(18 * s);
@@ -741,7 +750,7 @@ void menu_goals_draw(const menu_retrorama_view_t *v, float alpha, uint32_t accen
          if (i == g.focus)
          {
             rr_quad(v, x - (int)(12 * s), y, w, h, 0xFFFFFF, 0.14f * alpha);
-            rr_edge(v, x - (int)(12 * s), y, w, h, (int)(3 * s), 0xC3AEF0, alpha);
+            rr_edge(v, x - (int)(12 * s), y, w, h, (int)(3 * s), dress ? accent : 0xC3AEF0, alpha);
          }
          rr_quad(v, x, y + (h - d) / 2, d, d, medal[g.c[i].medal], alpha);
          rr_text(v, v->font_small, g.c[i].name, x + (int)(36 * s), y + h / 2 - l, 0xFFFFFF, alpha, 0);

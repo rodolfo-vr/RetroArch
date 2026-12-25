@@ -65,20 +65,22 @@ enum gi_piece
    GI_FRAME = 0, GI_FULL, GI_FULL_LAST = GI_FULL + 4, GI_EMPTY, GI_SPARK,
    GI_FACE, GI_FACE_LAST = GI_FACE + 4, GI_NAME, GI_NAME_LAST = GI_NAME + 4,
    GI_S_YEAR, GI_S_GENRE, GI_S_PLAYERS, GI_S_MODES, GI_S_MAKER,
-   GI_S_LEVEL, GI_S_RATING, GI_S_WHY, GI_S_TEXT, GI_PIECES
+   GI_S_LEVEL, GI_S_RATING, GI_S_WHY, GI_S_TEXT, GI_S_GOALS, GI_S_CHALLENGES,
+   GI_PIECES
 };
 static const char *gi_piece_names[GI_PIECES] = {
    "rahmen", "voll1", "voll2", "voll3", "voll4", "voll5", "leer", "funkel",
    "stufe1", "stufe2", "stufe3", "stufe4", "stufe5",
    "name1", "name2", "name3", "name4", "name5",
    "s_jahr", "s_genre", "s_spieler", "s_modi", "s_von",
-   "s_nerd", "s_wertung", "s_warum", "s_text"
+   "s_nerd", "s_wertung", "s_warum", "s_text", "s_erfolge", "s_challenges"
 };
 typedef struct { short x, y, w, h; } gi_rect_t;
 
 static char gi_skin[32];           /* loaded, empty: the plain page */
 static char gi_runner[32];
 static gi_rect_t gi_rect[GI_PIECES];
+static uint32_t gi_accent;
 static gfx_surface_t *gi_tex;
 static gfx_surface_t *gi_back;
 static gfx_surface_t *gi_run;
@@ -352,6 +354,7 @@ static void gi_load_skin(const char *db)
    if (!path_is_valid(path) || !filestream_read_file(path, &buf, &len))
       return;
    memset(gi_rect, 0, sizeof(gi_rect));
+   gi_accent = 0xFFFFFF;
    for (line = (char*)buf; line && *line; )
    {
       char *next = strchr(line, '\n');
@@ -363,6 +366,9 @@ static void gi_load_skin(const char *db)
          int i, x, y, w, h;
          *tab = '\0';
          if (sscanf(tab + 1, "%d\t%d\t%d\t%d", &x, &y, &w, &h) == 4)
+         {
+            if (string_is_equal(line, "farbe"))
+               gi_accent = ((uint32_t)x << 16) | ((uint32_t)y << 8) | (uint32_t)w;
             for (i = 0; i < GI_PIECES; i++)
                if (string_is_equal(gi_piece_names[i], line))
                {
@@ -371,6 +377,7 @@ static void gi_load_skin(const char *db)
                   gi_rect[i].w = (short)w;
                   gi_rect[i].h = (short)h;
                }
+         }
       }
       line = next;
    }
@@ -764,7 +771,7 @@ static void gi_draw_skin(const menu_game_info_view_t *v)
    float ly, lh;
    uint32_t accent = 0xFFE27A;
    int i, pass;
-   bool rated = *g->rating[0] != '\0';
+   bool rated = *g->rating[0] != '\0' && !v->band;
    float lh_t = v->font_text->line_height * 1.16f;
 
    if (GFX_SURFACE_HANDLE(gi_back))
@@ -849,6 +856,19 @@ static void gi_draw_skin(const menu_game_info_view_t *v)
       h += 34.0f * s + gi_draw.why.num * lh_t + (gi_draw.text.num ? 16.0f * s : 0.0f);
    if (gi_draw.text.num)
       h += 34.0f * s + gi_draw.text.num * lh_t;
+   if (v->band)
+   {
+      /* long texts move together above the band */
+      float most = 682.0f * s - ty;
+      int lines  = gi_draw.why.num + gi_draw.text.num;
+      if (h > most && lines)
+      {
+         lh_t -= (h - most) / lines;
+         h     = most;
+      }
+      gi_frame(v, 560.0f * s + in2, 690.0f * s, 488.0f * s, 300.0f * s, s, true);
+      gi_frame(v, 1054.0f * s + in2, 690.0f * s, vw - 1104.0f * s, 300.0f * s, s, true);
+   }
    if (gi_draw.why.num || gi_draw.text.num)
       gi_frame(v, rx + in2, ty, rw, h, s, true);
 
@@ -856,7 +876,7 @@ static void gi_draw_skin(const menu_game_info_view_t *v)
    sw = sh = 0.0f;
    {
       float room = bot - 18.0f * s - (ty + h + 18.0f * s) - 44.0f * s;
-      if (room > 150.0f * s)
+      if (room > 150.0f * s && !v->band)
       {
          if (room > 270.0f * s)
             room = 270.0f * s;
@@ -879,6 +899,13 @@ static void gi_draw_skin(const menu_game_info_view_t *v)
       x = gi_fact(v, GI_S_YEAR,    g->year,    tx, y + 26.0f * s, s, text);
       x = gi_fact(v, GI_S_GENRE,   g->genre,   x,  y + 26.0f * s, s, text);
       x = gi_fact(v, GI_S_PLAYERS, g->players, x,  y + 26.0f * s, s, text);
+      if (v->band && *g->rating[0])
+         x = gi_fact(v, GI_S_RATING, g->rating[0], x, y + 26.0f * s, s, text);
+      if (v->band && !text)
+      {
+         gi_piece(v, GI_S_GOALS, 588.0f * s + in2, 712.0f * s, s, 1.0f);
+         gi_piece(v, GI_S_CHALLENGES, 1078.0f * s + in2, 712.0f * s, s, 1.0f);
+      }
       if (*g->modes)
       {
          float w = (float)gi_width(v->font_big, g->modes, strlen(g->modes));
@@ -983,6 +1010,16 @@ static void gi_draw_skin(const menu_game_info_view_t *v)
    if (sh > 0.0f)
       gi_picture(v, v->title, rx + in2 + rw - 22.0f * s - sw * 0.5f,
             bot - 40.0f * s - sh, 420.0f * s, sh, &sw, &sh, true);
+}
+
+bool menu_game_info_band(int *sign, uint32_t *accent, float *clock)
+{
+   if (!*gi_skin || !gi_tex || !GFX_SURFACE_HANDLE(gi_tex) || !gi_draw.g.serial)
+      return false;
+   *sign   = gi_rect[GI_S_GOALS].w;
+   *accent = gi_accent;
+   *clock  = (float)(cpu_features_get_time_usec() - gi_draw.t_game) / 1000000.0f;
+   return true;
 }
 
 void menu_game_info_draw(const menu_game_info_view_t *v)

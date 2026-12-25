@@ -34,6 +34,7 @@ typedef struct
    int top;                        /* below the header */
    int bottom;                     /* above the footer */
    float alpha;
+   bool band;                      /* the foot of the page belongs to the goals */
 } menu_game_info_view_t;
 
 /* Main thread. Reads the record of a game when it is not the one shown already. */
@@ -46,6 +47,11 @@ void menu_game_info_stem(char *s, size_t len, const char *path);
 bool menu_game_info_available(void);
 /* The thread that draws the menu. Texts are not flushed here. */
 void menu_game_info_draw(const menu_game_info_view_t *v);
+/* The band for the goals, after the page has been drawn with v->band: true when
+ * the console's dress has put frames and signs there. Then only the count goes
+ * behind the sign "ERFOLGE", @sign pixels wide, @accent is the colour of the
+ * dress and @clock the seconds since the page came to this game. */
+bool menu_game_info_band(int *sign, uint32_t *accent, float *clock);
 
 RETRO_END_DECLS
 

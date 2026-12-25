@@ -8474,6 +8474,10 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
          v.bottom     = (int)video_height - ozone->dimensions.footer_height;
          v.alpha      = ozone->animations.fullscreen_thumbnail_alpha;
          v.matrix     = NULL;
+         v.band       = false;
+#ifdef HAVE_CHEEVOS
+         v.band       = menu_goals_available();
+#endif
          menu_game_info_draw(&v);
 #ifdef HAVE_CHEEVOS
          if (menu_goals_available())
