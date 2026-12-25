@@ -250,9 +250,13 @@ static void kino_load_textures(void)
 
    kino_load.world   = 0;
    kino_load.dressed = menu_dress_load(kino_load.art_file, kino_load.content);
-   menu_system_style_path(path, sizeof(path), "base.png");
-   gfx_surface_submit_file(gfx_surface_still(&kino_load.base,
-         TEXTURE_FILTER_LINEAR), path, rgba);
+   /* the console's world comes instead of the light, one picture less to read */
+   if (!kino_load.dressed)
+   {
+      menu_system_style_path(path, sizeof(path), "base.png");
+      gfx_surface_submit_file(gfx_surface_still(&kino_load.base,
+            TEXTURE_FILTER_LINEAR), path, rgba);
+   }
    snprintf(file, sizeof(file), "art/%s.png",
          *kino_load.art_file ? kino_load.art_file : "app");
    menu_system_style_path(path, sizeof(path), file);
@@ -505,15 +509,23 @@ static void kino_load_frame(video_frame_info_t *video_info,
    else
    {
       /* No cover: the system's controller in its place, above the text */
-      float size     = 340.0f * unit;
-      text_y         = (float)height * 0.66f;
+      float size     = (dress ? 250.0f : 340.0f) * unit;
+      text_y         = (float)height * (dress ? 0.47f : 0.66f);
+      if (dress)
+      {
+         float tw    = kino_load_text_width(font_title, font_text, (float)width - 360.0f * unit);
+         if (tw < 420.0f * unit)
+            tw       = 420.0f * unit;
+         menu_dress_frame(&gv, ((float)width - tw) * 0.5f - 60.0f * unit, 120.0f * unit,
+               tw + 120.0f * unit, 540.0f * unit, alpha);
+      }
       if (art)
       {
          gfx_display_set_alpha(white, alpha * 0.92f);
          gfx_display_blend_begin(p_disp->dispctx, userdata);
          gfx_widgets_draw_icon(userdata, p_disp, dims,
                VIDEO_SCALE_PACK((unsigned)size, (unsigned)size), art,
-               ((float)width - size) * 0.5f, (float)height * 0.22f,
+               ((float)width - size) * 0.5f, (float)height * (dress ? 0.15f : 0.22f),
                0.0f, 1.0f, 0.0f, white);
          gfx_display_blend_end(p_disp->dispctx, userdata);
       }

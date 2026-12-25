@@ -627,6 +627,8 @@ struct ozone_handle
    bool game_info_left;   /* the cover is the left thumbnail */
    bool kino_started;     /* the first page has been chosen */
    bool kino_rest;        /* drawing thread: over a game, in the dress of its console */
+   retro_time_t kino_rest_since;
+   float kino_rest_in;    /* 0 to 1, how far it has come up */
    bool kino_mixed;       /* a list with games of several systems: each row names its own */
 
    size_t categories_selection_ptr; /* active tab id  */
@@ -6388,8 +6390,12 @@ compute_sublabel:
 static unsigned ozone_kino_side(const ozone_handle_t *ozone, unsigned video_width)
 {
    unsigned bar = (unsigned)ozone->animations.thumbnail_bar_position;
-   if (ozone->kino_rest && bar < video_width * 36 / 100)
-      return video_width * 36 / 100;
+   if (ozone->kino_rest)
+   {
+      unsigned side = (unsigned)((float)video_width * 0.36f * ozone->kino_rest_in);
+      if (bar < side)
+         return side;
+   }
    return bar;
 }
 
@@ -13602,6 +13608,18 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
       ozone->kino_rest = libretro_running
             && ozone->sidebar_offset + ozone->dimensions_sidebar_width < 0.5f
             && menu_rest_ready();
+      if (!ozone->kino_rest)
+         ozone->kino_rest_since = 0;
+      else if (!ozone->kino_rest_since)
+         ozone->kino_rest_since = cpu_features_get_time_usec();
+      ozone->kino_rest_in = ozone->kino_rest
+            ? (float)(cpu_features_get_time_usec() - ozone->kino_rest_since) / 200000.0f : 0.0f;
+      if (ozone->kino_rest_in > 1.0f)
+         ozone->kino_rest_in = 1.0f;
+      if (ozone->kino_rest_in < 1.0f)
+         ozone_kino_frame(ozone, p_disp, userdata,
+               VIDEO_SCALE_PACK(video_width, video_height),
+               libretro_running, menu_framebuffer_opacity, &mymat);
       if (ozone->kino_rest)
       {
          menu_game_info_view_t v;
@@ -13614,24 +13632,20 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
          v.userdata   = userdata;
          v.video_dims = VIDEO_SCALE_PACK(video_width, video_height);
          v.matrix     = &mymat;
-         v.alpha      = ozone->animations.alpha;
+         v.alpha      = ozone->animations.alpha * ozone->kino_rest_in;
          menu_rest_draw(&v, pad - 40.0f * s, (float)ozone->dimensions.header_height - 4.0f * s,
                (float)video_width - pad * 2.0f - (float)ozone_kino_side(ozone, video_width) + 80.0f * s,
                (float)(video_height - ozone->dimensions.header_height - ozone->dimensions.footer_height) - 2.0f * s,
                ozone->animations.thumbnail_bar_position < 1.0f);
          /* header and footer stay readable over any world */
          for (i = 0; i < 16; i++)
-            dark[i] = (i & 3) == 3 ? 0.62f * ozone->animations.alpha : 0.03f;
+            dark[i] = (i & 3) == 3 ? 0.62f * v.alpha : 0.03f;
          gfx_display_draw_quad(p_disp, userdata, v.video_dims, 0, 0,
                VIDEO_SCALE_PACK(video_width, ozone->dimensions.header_height), v.video_dims, dark, NULL);
          gfx_display_draw_quad(p_disp, userdata, v.video_dims, 0,
                video_height - ozone->dimensions.footer_height,
                VIDEO_SCALE_PACK(video_width, ozone->dimensions.footer_height), v.video_dims, dark, NULL);
       }
-      else
-         ozone_kino_frame(ozone, p_disp, userdata,
-               VIDEO_SCALE_PACK(video_width, video_height),
-               libretro_running, menu_framebuffer_opacity, &mymat);
    }
    else
    {

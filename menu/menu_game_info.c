@@ -1391,7 +1391,10 @@ void menu_title_render(bool shown, bool hurry)
    {
       /* the clock starts with the first picture, not with the wish for it */
       if (!GFX_SURFACE_HANDLE(ti_m.now) && t - ti_m.start < 3000000)
+      {
+         ti_publish(); /* there is a title, only not yet */
          return;
+      }
       ti_m.since = t;
       ti_m.start = t;
    }
