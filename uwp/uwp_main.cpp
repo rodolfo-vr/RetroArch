@@ -537,6 +537,7 @@ void App::OnSuspending(IInspectable const& sender, SuspendingEventArgs const& ar
     * be forced to exit. */
    SuspendingDeferral deferral = args.SuspendingOperation().GetDeferral();
 
+   RARCH_LOG("[Resume] The system suspends the app.\n");
    retro_atomic_store_release_int(&uwp_suspend_save, 1);
    std::thread([deferral]()
          {
@@ -590,6 +591,18 @@ void App::OnEnteredBackground(IInspectable const& sender, EnteredBackgroundEvent
     * was launched on exit, so properly quit */
    if (m_launchOnExitShutdown)
       CoreApplication::Exit();
+
+   /* On Xbox the way out of a game is the Home button: the app goes to
+    * the background, and may be ended there without a suspend. */
+   RARCH_LOG("[Resume] The app goes to the background.\n");
+   auto deferral = args.GetDeferral();
+   retro_atomic_store_release_int(&uwp_suspend_save, 1);
+   std::thread([deferral]()
+         {
+         for (int i = 0; i < 300 && retro_atomic_load_acquire_int(&uwp_suspend_save); i++)
+            retro_sleep(10);
+         deferral.Complete();
+         }).detach();
 }
 
 void App::OnBackRequested(IInspectable const& sender, BackRequestedEventArgs const& args)
