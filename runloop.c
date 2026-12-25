@@ -315,35 +315,59 @@ static void runloop_core_guard_after_unload(ULONG_PTR base, ULONG_PTR end)
    runloop_core_guard_refresh();
 }
 
+/* The cores' handlers are not given to the system. RemoveVectoredException-
+ * Handler does not reliably take an entry out of the process list on the
+ * Xbox: handlers that Flycast and Mupen64Plus-Next had removed were still
+ * called after the core was gone, at an address where the next core had
+ * its data by then, again and again until the stack was full (N64 right
+ * after Dreamcast, 25.12.2026). So the core's handlers live in the table
+ * above, and one function that never goes away calls them. */
+static PVOID runloop_core_veh_entry = NULL;
+
+static LONG WINAPI runloop_core_veh_call(PEXCEPTION_POINTERS ep)
+{
+   int i;
+   /* The one added last comes first, as with a handler added in front */
+   for (i = RUNLOOP_CORE_VEH_MAX - 1; i >= 0; i--)
+   {
+      PVECTORED_EXCEPTION_HANDLER fn = (PVECTORED_EXCEPTION_HANDLER)
+         runloop_core_veh[i].handle;
+      if (fn && fn(ep) == EXCEPTION_CONTINUE_EXECUTION)
+         return EXCEPTION_CONTINUE_EXECUTION;
+   }
+   return EXCEPTION_CONTINUE_SEARCH;
+}
+
 static PVOID WINAPI runloop_core_add_veh(ULONG first,
       PVECTORED_EXCEPTION_HANDLER fn)
 {
    size_t i, j;
-   PVOID h = AddVectoredExceptionHandler(first, fn);
-   if (!h)
-      return h;
-   if (first)
-      runloop_core_guard_refresh();
    for (i = 0; i < (sizeof(runloop_core_mods) / sizeof(runloop_core_mods[0])); i++)
    {
-      if (     (ULONG_PTR)fn >= runloop_core_mods[i].base
-            && (ULONG_PTR)fn <  runloop_core_mods[i].end)
+      if (     (ULONG_PTR)fn < runloop_core_mods[i].base
+            || (ULONG_PTR)fn >= runloop_core_mods[i].end)
+         continue;
+      if (!runloop_core_veh_entry)
       {
-         for (j = 0; j < RUNLOOP_CORE_VEH_MAX; j++)
-         {
-            if (!runloop_core_veh[j].handle)
-            {
-               runloop_core_veh[j].base   = runloop_core_mods[i].base;
-               runloop_core_veh[j].end    = runloop_core_mods[i].end;
-               runloop_core_veh[j].handle = h;
-               RARCH_LOG("[Core] Core added a vectored exception handler; it goes with the core.\n");
-               break;
-            }
-         }
-         break;
+         if (!(runloop_core_veh_entry = AddVectoredExceptionHandler(1,
+                     runloop_core_veh_call)))
+            break;
+         runloop_core_guard_refresh();
       }
+      /* Behind the last one in use, so that the order stays the one the
+       * handlers were added in */
+      for (j = RUNLOOP_CORE_VEH_MAX; j > 0; j--)
+         if (runloop_core_veh[j - 1].handle)
+            break;
+      if (j == RUNLOOP_CORE_VEH_MAX)
+         break;
+      runloop_core_veh[j].base   = runloop_core_mods[i].base;
+      runloop_core_veh[j].end    = runloop_core_mods[i].end;
+      runloop_core_veh[j].handle = (PVOID)fn;
+      RARCH_LOG("[Core] Core added a vectored exception handler; it goes with the core.\n");
+      return &runloop_core_veh[j];
    }
-   return h;
+   return AddVectoredExceptionHandler(first, fn);
 }
 
 /* Memory a core maps or reserves and never gives back. Mupen64Plus-Next
@@ -485,8 +509,12 @@ static ULONG WINAPI runloop_core_remove_veh(PVOID h)
 {
    size_t i;
    for (i = 0; i < RUNLOOP_CORE_VEH_MAX; i++)
-      if (runloop_core_veh[i].handle == h)
+      if (h == (PVOID)&runloop_core_veh[i])
+      {
+         ULONG had = runloop_core_veh[i].handle ? 1 : 0;
          runloop_core_veh[i].handle = NULL;
+         return had;
+      }
    return RemoveVectoredExceptionHandler(h);
 }
 
@@ -598,7 +626,6 @@ static void runloop_core_dylib_close(dylib_t lib)
       if (runloop_core_veh[i].handle && runloop_core_veh[i].base == (ULONG_PTR)lib)
       {
          runloop_core_tainted = true;
-         RemoveVectoredExceptionHandler(runloop_core_veh[i].handle);
          RARCH_LOG("[Core] Removed the core's vectored exception handler before unloading it.\n");
          runloop_core_veh[i].handle = NULL;
       }
