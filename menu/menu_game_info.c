@@ -410,7 +410,8 @@ void menu_game_info_draw(const menu_game_info_view_t *v)
       gi_draw.font_gen = font_driver_get_generation();
       gi_wrap(&gi_draw.why,   v->font_text,  gi_draw.g.why,        width, 4);
       gi_wrap(&gi_draw.text,  v->font_text,  gi_draw.g.text,       width, GI_LINES);
-      gi_wrap(&gi_draw.level, v->font_small, gi_draw.g.level_text, gi_draw.narrow, 2);
+      gi_wrap(&gi_draw.level, v->font_small, gi_draw.g.level_text,
+            *gi_draw.g.rating[0] ? gi_draw.narrow : width, 2);
    }
    g = &gi_draw.g;
 
