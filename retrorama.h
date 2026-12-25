@@ -29,6 +29,7 @@ const char *retrorama_challenge(void);
 
 /* Starts the challenge with the next game that is loaded. */
 bool retrorama_challenge_order(const char *id);
+void retrorama_challenge_restart(void);
 
 /* The attempt has ended: start over in a moment. */
 void retrorama_challenge_over(bool reached);
