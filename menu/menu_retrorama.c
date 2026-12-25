@@ -66,6 +66,7 @@ static rr_goals_t rr_g;
 static bool rr_tex_again = false;     /* the table was emptied: what is on the page is asked for once more */
 static bool rr_lost    = false;       /* the pictures went with the context: a game ran, or the window changed */
 static bool rr_decided = false;       /* the question at the start has been put */
+static bool rr_hurry   = false;       /* the title: the cards at once */
 static char rr_game[4][PATH_MAX_LENGTH]; /* key, content, core, label */
 static char *rr_db_buf;
 static char rr_db[256];
@@ -188,6 +189,7 @@ bool menu_retrorama_active(void) { return rr_p.page != RR_NONE; }
 void menu_retrorama_render(void)
 {
    char root[DIR_MAX_LENGTH];
+   menu_title_render(rr_p.page != RR_NONE, rr_hurry || rr_p.page == RR_PROFILE);
    if (rr_old_time && cpu_features_get_time_usec() - rr_old_time > 500000)
       rr_old_free();
    if (rr_tex_again && !rr_old_time)
@@ -271,12 +273,20 @@ bool menu_retrorama_action(enum menu_action action, bool on_main)
       char root[DIR_MAX_LENGTH];
       if (!on_main || action != MENU_ACTION_SEARCH || !retrorama_root(root, sizeof(root)))
          return false;
+      rr_hurry = true; /* asked for in the menu: no title first */
       rr_open(RR_PICK);
       return true;
    }
    if (menu_input_dialog_get_display_kb())
       return false;
    p = rr_p.sel < rr_p.num ? &rr_p.p[rr_p.sel] : NULL;
+   if (!menu_title_cards())
+   {
+      /* Over the title alone: OK starts with the one who played last, any other key brings the cards */
+      rr_hurry = true;
+      if (action != MENU_ACTION_OK || !p)
+         return true;
+   }
    if (rr_p.page == RR_PROFILE)
    {
       if (!p || action == MENU_ACTION_CANCEL || action == MENU_ACTION_OK)
@@ -624,7 +634,7 @@ static void rr_foot(const menu_retrorama_view_t *v, const char * const *hint, in
    }
 }
 
-static void rr_draw_pick(const menu_retrorama_view_t *v, const rr_page_t *p)
+static void rr_draw_pick(const menu_retrorama_view_t *v, const rr_page_t *p, bool title, float in)
 {
    static const char * const hint[]  = {"A", "Los geht's", "Y", "Profil ansehen"};
    static const char * const hint2[] = {"A", "Anlegen", "B", "Zurück"};
@@ -633,15 +643,28 @@ static void rr_draw_pick(const menu_retrorama_view_t *v, const rr_page_t *p)
    int num   = p->num + (p->num < RR_MAX_PROFILES ? 1 : 0);
    int shown = num < RR_CARDS ? num : RR_CARDS;
    int cw    = (int)(375 * s), gap = (int)(40 * s), ch = (int)(560 * s), top = (int)(290 * s);
+   int question = (int)((title ? 212 : 165) * s);
    int x     = (W - shown * cw - (shown - 1) * gap) / 2;
    int first = p->sel < shown ? 0 : p->sel - shown + 1, i;
 
-   rr_text(v, v->font_title, "Wer spielt?", W / 2, (int)(165 * s), 0xFFFFFF, 1.0f, 1);
+   if (title)
+   {
+      /* the cards come up from below and stop with a little spring */
+      float u = in / 0.45f - 1.0f;
+      if (u < 0.0f)
+         top += (int)(-(2.4f * u * u * u + 1.4f * u * u) * 900.0f * s);
+      question += top - (int)(290 * s);
+      rr_text(v, v->font_title, "Wer spielt?", W / 2 + (int)(3 * s), question + (int)(3 * s), 0x000000, 0.85f, 1);
+   }
+   rr_text(v, v->font_title, "Wer spielt?", W / 2, question, 0xFFFFFF, 1.0f, 1);
    for (i = first; i < first + shown; i++, x += cw + gap)
    {
       int mid = x + cw / 2, y = top;
       bool on = i == p->sel;
-      rr_quad(v, x, top, cw, ch, 0xFFFFFF, on ? 0.12f : 0.06f);
+      if (title)
+         rr_quad(v, x, top, cw, ch, on ? 0x2A2148 : 0x120D22, on ? 0.90f : 0.80f);
+      else
+         rr_quad(v, x, top, cw, ch, 0xFFFFFF, on ? 0.12f : 0.06f);
       if (on)
          rr_edge(v, x, top, cw, ch, (int)(4 * s), 0xC3AEF0, 1.0f);
       if (i == p->num)
@@ -729,12 +752,30 @@ void menu_retrorama_draw(const menu_retrorama_view_t *v)
    p       = rr_page_slot[retro_atomic_load_acquire_int(&rr_page_front)];
    if (p.page == RR_NONE || W < 640)
       return;
-   rr_quad(v, 0, 0, W, H, 0x130F20, 1.0f);
+   if (p.page == RR_PICK)
+   {
+      menu_game_info_view_t g;
+      float in = -1.0f;
+      memset(&g, 0, sizeof(g));
+      g.p_disp     = v->p_disp;
+      g.userdata   = v->userdata;
+      g.video_dims = v->video_dims;
+      g.matrix     = v->mymat;
+      g.alpha      = 1.0f;
+      if (!menu_title_draw(&g, &in))
+         rr_quad(v, 0, 0, W, H, 0x130F20, 1.0f);
+      if (in > 0.0f)
+         rr_draw_pick(v, &p, true, in);
+      if (in != 0.0f)
+         return;
+   }
+   else
+      rr_quad(v, 0, 0, W, H, 0x130F20, 1.0f);
    rr_quad(v, 0, 0, W, (int)(92 * s), 0x231A3B, 1.0f);
    rr_text(v, v->font_title, p.page == RR_PICK ? "Retrorama" : "Profil", (int)(40 * s),
          ((int)(92 * s) - v->font_title->line_height) / 2, 0xFFFFFF, 1.0f, 0);
    if (p.page == RR_PICK)
-      rr_draw_pick(v, &p);
+      rr_draw_pick(v, &p, false, 0.0f);
    else
       rr_draw_profile(v, &p);
 }

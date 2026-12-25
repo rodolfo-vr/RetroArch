@@ -57,6 +57,14 @@ void menu_game_info_draw(const menu_game_info_view_t *v);
  * dress and @clock the seconds since the page came to this game. */
 bool menu_game_info_band(int *sign, uint32_t *accent, float *clock);
 
+/* The title, behind "who plays?". Main thread, each frame: is it up, and shall the
+ * cards come at once (a key was pressed)? */
+void menu_title_render(bool shown, bool hurry);
+/* Main thread. Are the cards on the screen (or is there no title)? */
+bool menu_title_cards(void);
+/* Drawing thread. false: nothing to show yet. @cards: seconds since they came, below 0: not yet, 0: there is no title */
+bool menu_title_draw(const menu_game_info_view_t *v, float *cards);
+
 RETRO_END_DECLS
 
 #endif
