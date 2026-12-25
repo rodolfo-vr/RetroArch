@@ -1773,7 +1773,7 @@ void menu_rest_icon(const menu_game_info_view_t *v, unsigned cell, float x, floa
       return;
    c = (float)VIDEO_SCALE_H(icons->dims);
    gi_begin(icons, (float)VIDEO_SCALE_W(icons->dims), c);
-   gi_put(v, c * cell, 0.0f, c, c, x, y, size, size, 0.0f, false, 1.0f);
+   gi_put(v, c * cell + 1.0f, 1.0f, c - 2.0f, c - 2.0f, x, y, size, size, 0.0f, false, 1.0f); /* nothing of the neighbour */
    gi_flush(v);
 }
 
