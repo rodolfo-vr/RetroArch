@@ -57,6 +57,7 @@
 
 #include "cheevos.h"
 #include "cheevos_client.h"
+#include "../retrorama.h"
 #include "cheevos_menu.h"
 #include "cheevos_locals.h"
 
@@ -426,7 +427,7 @@ static void rcheevos_award_achievement(const rc_client_achievement_t* cheevo)
       return;
 
    /* Show the on screen message. */
-   if (settings->bools.cheevos_visibility_unlock)
+   if (settings->bools.cheevos_visibility_unlock && retrorama_popup_wanted())
    {
 #if defined(HAVE_GFX_WIDGETS)
       if (gfx_widgets_ready())
@@ -550,7 +551,7 @@ static void rcheevos_lboard_submitted(const rc_client_leaderboard_t* lboard,
       const rc_client_leaderboard_scoreboard_t* scoreboard)
 {
    const settings_t* settings = config_get_ptr();
-   if (lboard && settings->bools.cheevos_visibility_lboard_submit)
+   if (!*retrorama_challenge() && lboard && settings->bools.cheevos_visibility_lboard_submit)
    {
       size_t _len;
       char buffer[256];
@@ -579,7 +580,7 @@ static void rcheevos_lboard_canceled(const rc_client_leaderboard_t* lboard)
 {
    const settings_t* settings            = config_get_ptr();
    bool cheevos_visibility_lboard_cancel = settings->bools.cheevos_visibility_lboard_cancel;
-   if (cheevos_visibility_lboard_cancel)
+   if (cheevos_visibility_lboard_cancel && !*retrorama_challenge())
    {
       char buffer[256];
       size_t _len = strlcpy(buffer, msg_hash_to_str(MSG_LEADERBOARD_FAILED), sizeof(buffer));
@@ -594,7 +595,9 @@ static void rcheevos_lboard_started(const rc_client_leaderboard_t* lboard)
 {
    const settings_t *settings           = config_get_ptr();
    bool cheevos_visibility_lboard_start = settings->bools.cheevos_visibility_lboard_start;
-   if (cheevos_visibility_lboard_start)
+   if (*retrorama_challenge())
+      retrorama_challenge_started(lboard->title, lboard->description);
+   else if (cheevos_visibility_lboard_start)
    {
       char buffer[256];
       size_t _len = strlcpy(buffer, msg_hash_to_str(MSG_LEADERBOARD_STARTED),
@@ -742,9 +745,11 @@ static void rcheevos_client_event_handler(const rc_client_event_t* event, rc_cli
       rcheevos_lboard_started(event->leaderboard);
       break;
    case RC_CLIENT_EVENT_LEADERBOARD_FAILED:
+      retrorama_challenge_over(false);
       rcheevos_lboard_canceled(event->leaderboard);
       break;
    case RC_CLIENT_EVENT_LEADERBOARD_SUBMITTED:
+      retrorama_challenge_over(true);
       /* don't notify on submission - report new rank/best score after submission via SCOREBOARD event */
       break;
    case RC_CLIENT_EVENT_LEADERBOARD_SCOREBOARD:
@@ -837,6 +842,9 @@ void rcheevos_refresh_memory(void)
 
 bool rcheevos_hardcore_active(void)
 {
+#ifdef RETRORAMA_TEST /* only in the copy for tests: steps and pictures while a challenge runs */
+   return false;
+#endif
    /* normal hardcore check */
    if (rcheevos_locals.client && rc_client_get_hardcore_enabled(rcheevos_locals.client))
       return true;
@@ -856,6 +864,8 @@ void rcheevos_pause_hardcore(void)
 
 bool rcheevos_unload(void)
 {
+   retrorama_content_closed();
+
    const bool was_loaded = rcheevos_is_game_loaded();
 
    runloop_frame_work_set(RUNLOOP_WORK_CHEEVOS, false);
@@ -1184,6 +1194,8 @@ Test all the achievements (call once per frame).
 *****************************************************************************/
 void rcheevos_test(void)
 {
+   retrorama_frame();
+
 #ifdef HAVE_THREADS
    /* Snapshot the queued command once with an acquire-load. The
     * matching release-stores are at the writer sites in this file
@@ -1582,6 +1594,13 @@ static void rcheevos_client_login_callback(int result,
       return;
    }
 
+   {
+      char root[DIR_MAX_LENGTH];
+      /* the profile is not an account: nothing to store */
+      if (retrorama_root(root, sizeof(root)))
+         return;
+   }
+
    user = rc_client_get_user_info(client);
    if (!user)
    {
@@ -1728,7 +1747,9 @@ static void rcheevos_finalize_game_load(rc_client_t* client)
 
 static void rcheevos_finalize_game_load_on_ui_thread(void)
 {
-   rcheevos_show_game_placard();
+   if (!*retrorama_challenge())
+      rcheevos_show_game_placard();
+   retrorama_game_ready();
 
 #if HAVE_REWIND
    if (!rcheevos_hardcore_active())
@@ -1787,6 +1808,13 @@ static void rcheevos_client_load_game_callback(int result,
          CHEEVOS_LOG(RCHEEVOS_TAG "Game not recognized, pausing hardcore\n");
          rcheevos_pause_hardcore();
          rcheevos_locals.hash_error = "Unrecognized";
+
+         {
+            char root[DIR_MAX_LENGTH];
+            /* most games have no achievements of ours: no message */
+            if (retrorama_root(root, sizeof(root)))
+               return;
+         }
 
          if (!settings->bools.cheevos_verbose_enable)
             return;
@@ -1898,6 +1926,7 @@ bool rcheevos_load(const void *data)
    settings_t *settings               = config_get_ptr();
    bool cheevos_enable                = settings
       && settings->bools.cheevos_enable;
+   char root[DIR_MAX_LENGTH];
 
 #ifdef HAVE_THREADS
    /* Bump the load generation. Any background callback from a
@@ -1912,15 +1941,18 @@ bool rcheevos_load(const void *data)
          CMD_EVENT_NONE);
 #endif
 
+   if (!retrorama_root(root, sizeof(root)))
+      root[0] = '\0';
+
    /* If achievements are not enabled, or the core doesn't
     * support achievements, disable hardcore and bail */
-   if (!cheevos_enable || !rcheevos_locals.core_supports || !data)
+   if ((!cheevos_enable && !*root) || !rcheevos_locals.core_supports || !data)
    {
       rcheevos_pause_hardcore();
       return false;
    }
 
-   if (!*settings->arrays.cheevos_username)
+   if (!*root && !*settings->arrays.cheevos_username)
    {
       CHEEVOS_LOG(RCHEEVOS_TAG "Cannot login (no username)\n");
       runloop_msg_queue_push(
@@ -1969,7 +2001,9 @@ bool rcheevos_load(const void *data)
 
    rcheevos_locals.has_unsupported_achievements = false;
    rcheevos_locals.hash_error = NULL;
-   rc_client_set_hardcore_enabled(rcheevos_locals.client, settings->bools.cheevos_hardcore_mode_enable);
+   /* Hardcore closes loading states, rewind, slow motion and cheats: right for a challenge only. */
+   rc_client_set_hardcore_enabled(rcheevos_locals.client, *root
+         ? *retrorama_challenge() != '\0' : settings->bools.cheevos_hardcore_mode_enable);
    rc_client_set_unofficial_enabled(rcheevos_locals.client, settings->bools.cheevos_test_unofficial);
    rc_client_set_encore_mode_enabled(rcheevos_locals.client, settings->bools.cheevos_start_active);
    rc_client_set_spectator_mode_enabled(rcheevos_locals.client, !rcheevos_is_player_active());
@@ -1980,7 +2014,15 @@ bool rcheevos_load(const void *data)
 
    CHEEVOS_LOG(RCHEEVOS_TAG "Load started, hardcore %sactive\n", rcheevos_hardcore_active() ? "" : "not ");
 
-   if (!rc_client_get_user_info(rcheevos_locals.client))
+   if (*root)
+   {
+      /* always again: the profile may have changed since the last game */
+      if (rc_client_get_user_info(rcheevos_locals.client))
+         rc_client_logout(rcheevos_locals.client);
+      rc_client_begin_login_with_token(rcheevos_locals.client,
+         retrorama_profile_name(), "lokal", rcheevos_client_login_callback, NULL);
+   }
+   else if (!rc_client_get_user_info(rcheevos_locals.client))
    {
       /* user not logged in, do so now */
       if (settings->arrays.cheevos_token[0])

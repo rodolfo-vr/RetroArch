@@ -1,0 +1,86 @@
+/* Retrorama: profiles, achievements and challenges that live in files next to the saves, no account, no network. */
+#ifndef __RETRORAMA_H
+#define __RETRORAMA_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <boolean.h>
+
+#include "deps/rcheevos/include/rc_client.h"
+
+/* <folder of the saves>/../retrorama; false when it is not there, then everything behaves as before. */
+bool retrorama_root(char *s, size_t len);
+
+/* The profile in use. The first one keeps the old save folders, its id is empty. */
+const char *retrorama_profile_id(void);
+const char *retrorama_profile_name(void);
+bool retrorama_profile_set(const char *id);
+
+/* Folder of the profile: <root>/profile/<id>, for the first one <root>/profile/_erstes. */
+bool retrorama_profile_dir(char *s, size_t len);
+
+/* Points of all achievements the profile has unlocked. */
+unsigned retrorama_xp(void);
+
+/* A challenge replaces the game's achievements with its own rule and starts from its own state.
+ * NULL or "" ends it. */
+void retrorama_challenge_set(const char *id);
+const char *retrorama_challenge(void);
+
+/* Starts the challenge with the next game that is loaded. */
+bool retrorama_challenge_order(const char *id);
+
+/* The attempt has ended: start over in a moment. */
+void retrorama_challenge_over(bool reached);
+
+void retrorama_challenge_started(const char *name, const char *rule);
+
+/* Is this unlock to be shown? */
+bool retrorama_popup_wanted(void);
+
+/* Once a frame while a game with achievements runs. */
+void retrorama_frame(void);
+
+void retrorama_content_closed(void);
+
+/* Called by runloop_path_set_redirect with the folders from the settings. */
+void retrorama_redirect(char *savefile_dir, size_t savefile_len, char *savestate_dir, size_t savestate_len);
+
+/* The definitions are in: loads the start state of a running challenge. */
+void retrorama_game_ready(void);
+
+/* Answers what rcheevos would ask the server. false: not ours. */
+bool retrorama_server_call(const rc_api_request_t *request,
+      rc_client_server_callback_t callback, void *callback_data, rc_client_t *client);
+
+/* ---- for the menu ---- */
+
+#define RETRORAMA_AVATARS 9
+#define RETRORAMA_RANKS 12
+#define RETRORAMA_RANK_ALL 0xffffffffu
+
+typedef struct { char name[48]; unsigned from; } retrorama_rank_t;
+
+typedef struct
+{
+   char id[64];         /* "" is the first one, with the old save folders */
+   char name[64];
+   char rank[48];
+   int avatar;
+   int level;
+   unsigned xp, count;
+   unsigned from, next; /* XP of this level and the next, 0: there is none */
+} retrorama_profile_t;
+
+bool retrorama_path(char *s, size_t len, const char *dir, const char *file);
+unsigned retrorama_ranks(retrorama_rank_t *r, unsigned max);
+unsigned retrorama_profile_list(retrorama_profile_t *p, unsigned max);
+bool retrorama_profile_save(const retrorama_profile_t *p);
+bool retrorama_profile_new(const char *name, char *id, size_t len);
+bool retrorama_unlocked(unsigned id);
+bool retrorama_best(unsigned id, int *value);
+void retrorama_challenge_order_cancel(void);
+void retrorama_pick_skip(void);
+bool retrorama_pick_skipped(void);
+
+#endif

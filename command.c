@@ -39,6 +39,7 @@
 
 #ifdef HAVE_CHEEVOS
 #include "cheevos/cheevos.h"
+#include "retrorama.h"
 #endif
 
 #ifdef HAVE_GFX_WIDGETS
@@ -5821,6 +5822,10 @@ size_t command_event_save_auto_state(void)
          sizeof(savestate_name_auto));
    _len += strlcpy_lit(savestate_name_auto + _len, ".auto",
            sizeof(savestate_name_auto) - _len);
+#ifdef HAVE_CHEEVOS
+   if (*retrorama_challenge())
+      return 0;
+#endif
    if (!resume_guard_may_save(savestate_name_auto))
       return 0;
    if (content_auto_save_state((const char*)savestate_name_auto))
@@ -5927,7 +5932,7 @@ bool command_event_load_auto_state(void)
     * and an existing .auto state file outranks stale metadata. */
 
 #ifdef HAVE_CHEEVOS
-   if (rcheevos_hardcore_active())
+   if (rcheevos_hardcore_active() || *retrorama_challenge())
       return false;
 #endif
 #ifdef HAVE_NETWORKING

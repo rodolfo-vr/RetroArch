@@ -39,6 +39,7 @@
 
 #ifdef HAVE_MENU
 #include "cheevos_menu.h"
+#include "../retrorama.h"
 #include "../menu/menu_driver.h"
 #endif
 
@@ -357,7 +358,12 @@ void rcheevos_client_server_call(const rc_api_request_t* request,
    rc_client_server_callback_t callback, void* callback_data, rc_client_t* client)
 {
    rcheevos_locals_t *rcheevos_locals   = (rcheevos_locals_t*)get_rcheevos_locals();
-   rc_client_http_task_data_t *taskdata = (rc_client_http_task_data_t*)
+   rc_client_http_task_data_t *taskdata;
+
+   if (retrorama_server_call(request, callback, callback_data, client))
+      return;
+
+   taskdata = (rc_client_http_task_data_t*)
       malloc(sizeof(rc_client_http_task_data_t));
 
    /* NULL-check the malloc: the two field writes below NULL-deref
@@ -565,6 +571,13 @@ bool rcheevos_client_download_badge(rc_client_download_queue_t* queue,
 
    if (path_is_valid(badge_fullpath))
       return false;
+
+   {
+      char root[DIR_MAX_LENGTH];
+      /* local badges are put there with the definitions, never fetched */
+      if (retrorama_root(root, sizeof(root)))
+         return false;
+   }
 
 #ifdef CHEEVOS_LOG_BADGES
    CHEEVOS_LOG(RCHEEVOS_TAG "Downloading %s from %s\n", badge_name, url);

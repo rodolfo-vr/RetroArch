@@ -1262,6 +1262,8 @@ extern "C" {
       return scheme;
    }
 
+   void retrorama_pick_skip(void);
+
    bool uwp_launch_standalone(const char *core_path, const char *content_path)
    {
       const char *base;
@@ -1297,6 +1299,7 @@ extern "C" {
             + L" \"" + Uri::EscapeComponent(to_hstring(std::string_view(content_path))) + L"\""
             + L"&launchOnExit=" + back;
          RARCH_LOG("[UWP] Starting in the standalone app: %s\n", to_string(uri).c_str());
+         retrorama_pick_skip(); /* back from it, nobody is asked again who plays */
          Launcher::LaunchUriAsync(Uri(uri));
          return true;
       }

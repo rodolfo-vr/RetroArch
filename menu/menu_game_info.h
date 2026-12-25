@@ -39,6 +39,8 @@ typedef struct
 void menu_game_info_select(const char *db_name, const char *content_path);
 /* Main thread. Forget everything, the files are read again. */
 void menu_game_info_reset(void);
+/* The name a game has in our files: that of its file, without extension. */
+void menu_game_info_stem(char *s, size_t len, const char *path);
 /* Is there a record for the selected game? */
 bool menu_game_info_available(void);
 /* The thread that draws the menu. Texts are not flushed here. */

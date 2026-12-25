@@ -1,0 +1,770 @@
+/* Retrorama: profiles, achievements and challenges that live in files next to the saves, no account, no network.
+ *
+ * rc_client talks to its server through one function. Here that function answers from files:
+ *   <root>/erfolge/<hash>.json      the game's achievements, the form of the "achievementsets" answer
+ *   <root>/challenges/<id>.json     one challenge: the same form with one leaderboard in it
+ *   <root>/challenges/<id>.state    where the challenge starts
+ *   <root>/profile/<id>/erfolge.tsv        id, unix time, points, hash
+ *   <root>/profile/<id>/bestzeiten.tsv     leaderboard id, best value, unix time, attempts that reached the goal
+ *   <root>/aktiv.txt                id of the profile in use
+ * All popups, trackers and lists of RetroArch work on top of that unchanged. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include <compat/strl.h>
+#include <file/file_path.h>
+#include <lists/dir_list.h>
+#include <lists/string_list.h>
+#include <streams/file_stream.h>
+#include <string/stdstring.h>
+
+#include "retrorama.h"
+#include "paths.h"
+#include "content.h"
+#include "runloop.h"
+#ifdef HAVE_GFX_WIDGETS
+#include "gfx/gfx_widgets.h"
+#endif
+#include "cheevos/cheevos.h"
+#include "verbosity.h"
+
+#define RR_FIRST "_erstes"
+
+static char rr_id[64];
+static char rr_name[64];
+static char rr_challenge[64];
+static bool rr_profile_read = false;
+static char *rr_cache_unlocks, *rr_cache_best;
+static char rr_own_unlocks[72], rr_own_best[72];
+static bool rr_played = false; /* a game was loaded since the app started */
+static bool rr_popup = false; /* a medal has been shown in this attempt */
+static unsigned rr_again = 0; /* frames until the challenge starts over */
+
+static void rr_cache_drop(void);
+static void rr_say(const char *msg, unsigned ms);
+
+static bool rr_safe(const char *s)
+{
+   if (!s || !*s)
+      return false;
+   for (; *s; s++)
+      if (!(   (*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z')
+            || (*s >= '0' && *s <= '9') || *s == '-' || *s == '_'))
+         return false;
+   return true;
+}
+
+bool retrorama_root(char *s, size_t len)
+{
+   char tmp[DIR_MAX_LENGTH];
+   const char *saves = dir_get_ptr(RARCH_DIR_SAVEFILE);
+   if (!saves || !*saves)
+      return false;
+   strlcpy(tmp, saves, sizeof(tmp));
+   path_parent_dir(tmp, strlen(tmp));
+   fill_pathname_join_special(s, tmp, "retrorama", len);
+   return path_is_directory(s);
+}
+
+static bool rr_path(char *s, size_t len, const char *a, const char *b)
+{
+   char root[DIR_MAX_LENGTH], tmp[PATH_MAX_LENGTH];
+   if (!retrorama_root(root, sizeof(root)))
+      return false;
+   fill_pathname_join_special(tmp, root, a, sizeof(tmp));
+   if (b)
+      fill_pathname_join_special(s, tmp, b, len);
+   else
+      strlcpy(s, tmp, len);
+   return true;
+}
+
+static char *rr_read(const char *path, int64_t *len)
+{
+   void *buf = NULL;
+   int64_t n = 0;
+   if (!path_is_valid(path) || !filestream_read_file(path, &buf, &n) || !buf)
+      return NULL;
+   if (len)
+      *len = n;
+   return (char*)buf; /* filestream_read_file terminates it */
+}
+
+/* Written next to the file first: a power cut leaves the old one. */
+static bool rr_write(const char *path, const char *data, size_t len)
+{
+   char tmp[PATH_MAX_LENGTH];
+   snprintf(tmp, sizeof(tmp), "%s.neu", path);
+   if (!filestream_write_file(tmp, data, (int64_t)len))
+      return false;
+   if (path_is_valid(path))
+      filestream_delete(path);
+   return filestream_rename(tmp, path) == 0;
+}
+
+static void rr_first_line(char *s)
+{
+   s[strcspn(s, "\r\n\t")] = '\0';
+}
+
+static void rr_profile_load(void)
+{
+   char path[PATH_MAX_LENGTH];
+   char *buf;
+   if (rr_profile_read)
+      return;
+   rr_id[0] = rr_name[0] = '\0';
+   if (!rr_path(path, sizeof(path), "aktiv.txt", NULL))
+      return;
+   rr_profile_read = true;
+   if ((buf = rr_read(path, NULL)))
+   {
+      rr_first_line(buf);
+      if (rr_safe(buf) && !string_is_equal(buf, RR_FIRST))
+         strlcpy(rr_id, buf, sizeof(rr_id));
+      free(buf);
+   }
+   if (retrorama_profile_dir(path, sizeof(path)))
+   {
+      strlcat(path, "/name.txt", sizeof(path));
+      if ((buf = rr_read(path, NULL)))
+      {
+         rr_first_line(buf);
+         strlcpy(rr_name, buf, sizeof(rr_name));
+         free(buf);
+      }
+   }
+   if (!*rr_name)
+      strlcpy(rr_name, *rr_id ? rr_id : "Spieler 1", sizeof(rr_name));
+}
+
+const char *retrorama_profile_id(void)   { rr_profile_load(); return rr_id; }
+const char *retrorama_profile_name(void) { rr_profile_load(); return rr_name; }
+
+bool retrorama_profile_dir(char *s, size_t len)
+{
+   if (!rr_path(s, len, "profile", *rr_id ? rr_id : RR_FIRST))
+      return false;
+   return path_is_directory(s) || path_mkdir(s);
+}
+
+bool retrorama_profile_set(const char *id)
+{
+   char path[PATH_MAX_LENGTH];
+   const char *v = (id && *id) ? id : RR_FIRST;
+   if (!rr_safe(v) || !rr_path(path, sizeof(path), "aktiv.txt", NULL))
+      return false;
+   if (!rr_write(path, v, strlen(v)))
+      return false;
+   rr_profile_read = false;
+   rr_profile_load();
+   return true;
+}
+
+void retrorama_challenge_set(const char *id)
+{
+   strlcpy(rr_challenge, rr_safe(id) ? id : "", sizeof(rr_challenge));
+}
+
+const char *retrorama_challenge(void) { return rr_challenge; }
+
+/* The order to start a challenge is a file: it survives the restart the app makes between some cores. */
+bool retrorama_challenge_order(const char *id)
+{
+   char path[PATH_MAX_LENGTH];
+   return rr_safe(id) && rr_path(path, sizeof(path), "start.txt", NULL) && rr_write(path, id, strlen(id));
+}
+
+static void rr_order_read(void)
+{
+   char path[PATH_MAX_LENGTH];
+   char *buf;
+   if (     !rr_path(path, sizeof(path), "start.txt", NULL)
+         || !(buf = rr_read(path, NULL)))
+      return;
+   rr_first_line(buf);
+   filestream_delete(path);
+   {
+      char name[80], def[PATH_MAX_LENGTH];
+      snprintf(name, sizeof(name), "%.70s.json", buf);
+      if (rr_safe(buf) && rr_path(def, sizeof(def), "challenges", name) && path_is_valid(def))
+         retrorama_challenge_set(buf);
+   }
+   free(buf);
+}
+
+void retrorama_redirect(char *savefile_dir, size_t savefile_len, char *savestate_dir, size_t savestate_len)
+{
+   char base[PATH_MAX_LENGTH];
+   if (*runloop_state_get_ptr()->runtime_content_path_basename)
+      rr_played = true;
+   rr_profile_load();
+   rr_order_read();
+   if (*rr_challenge)
+   {
+      /* A challenge never sees or touches the real saves. */
+      if (!rr_path(base, sizeof(base), "challenge-ablage", NULL))
+         return;
+   }
+   else if (!*rr_id || !retrorama_profile_dir(base, sizeof(base)))
+      return;
+   fill_pathname_join_special(savefile_dir,  base, "saves",  savefile_len);
+   fill_pathname_join_special(savestate_dir, base, "states", savestate_len);
+   path_mkdir(savefile_dir);
+   path_mkdir(savestate_dir);
+}
+
+static char *rr_profile_file(const char *name, char *path, size_t len)
+{
+   rr_profile_load();
+   if (!retrorama_profile_dir(path, len))
+   {
+      *path = '\0';
+      return NULL;
+   }
+   strlcat(path, "/", len);
+   strlcat(path, name, len);
+   return rr_read(path, NULL);
+}
+
+unsigned retrorama_xp(void)
+{
+   char path[PATH_MAX_LENGTH];
+   unsigned id, points, sum = 0;
+   long long when;
+   char *line, *buf = rr_profile_file("erfolge.tsv", path, sizeof(path));
+   for (line = buf; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL)
+      if (sscanf(line, "%u\t%lld\t%u", &id, &when, &points) == 3)
+         sum += points;
+   free(buf);
+   return sum;
+}
+
+/* The value of a parameter in "a=1&b=2". */
+static bool rr_param(const char *post, const char *key, char *s, size_t len)
+{
+   size_t klen = strlen(key);
+   const char *p = post;
+   while (p && *p)
+   {
+      if (!strncmp(p, key, klen) && p[klen] == '=')
+      {
+         size_t n = strcspn(p + klen + 1, "&");
+         strlcpy(s, p + klen + 1, n + 1 < len ? n + 1 : len);
+         return true;
+      }
+      if ((p = strchr(p, '&')))
+         p++;
+   }
+   *s = '\0';
+   return false;
+}
+
+static void rr_answer(rc_client_server_callback_t callback, void *data, const char *body, size_t len)
+{
+   rc_api_server_response_t r;
+   memset(&r, 0, sizeof(r));
+   r.body             = body;
+   r.body_length      = len;
+   r.http_status_code = 200;
+   callback(&r, data);
+}
+
+static size_t rr_quote(char *s, size_t len, const char *in)
+{
+   size_t n = 0;
+   for (; *in && n + 2 < len; in++)
+   {
+      if ((unsigned char)*in < 0x20)
+         continue;
+      if (*in == '"' || *in == '\\')
+         s[n++] = '\\';
+      s[n++] = *in;
+   }
+   s[n] = '\0';
+   return n;
+}
+
+/* Unlocks of this profile. Those of other games are in the list too, rc_client skips ids it does not know. */
+static char *rr_unlocks(void)
+{
+   char path[PATH_MAX_LENGTH];
+   char *line, *out, *buf = rr_profile_file("erfolge.tsv", path, sizeof(path));
+   size_t size = 256 + (buf ? strlen(buf) * 4 : 0), n;
+   unsigned id;
+   long long when;
+   bool first = true;
+   if (!(out = (char*)malloc(size)))
+   {
+      free(buf);
+      return NULL;
+   }
+   n = snprintf(out, size, "{\"Success\":true,\"ServerNow\":%lld,\"%s\":[", (long long)time(NULL),
+         *rr_challenge ? "HardcoreUnlocks" : "Unlocks");
+   for (line = buf; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL)
+      if (sscanf(line, "%u\t%lld", &id, &when) == 2 && n + 80 < size)
+      {
+         n    += snprintf(out + n, size - n, "%s{\"ID\":%u,\"When\":%lld}", first ? "" : ",", id, when);
+         first = false;
+      }
+   strlcat(out, "]}", size);
+   free(buf);
+   return out;
+}
+
+static bool rr_unlock_add(unsigned id, unsigned points, const char *hash)
+{
+   char path[PATH_MAX_LENGTH], add[128];
+   char *line, *out, *buf = rr_profile_file("erfolge.tsv", path, sizeof(path));
+   unsigned have;
+   size_t size;
+   bool ok;
+   if (!*path)
+      return false;
+   for (line = buf; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL)
+      if (sscanf(line, "%u\t", &have) == 1 && have == id)
+      {
+         free(buf);
+         return true;
+      }
+   snprintf(add, sizeof(add), "%u\t%lld\t%u\t%.40s\n", id, (long long)time(NULL), points, hash);
+   size = (buf ? strlen(buf) : 0) + strlen(add) + 1;
+   if (!(out = (char*)malloc(size)))
+   {
+      free(buf);
+      return false;
+   }
+   strlcpy(out, buf ? buf : "", size);
+   strlcat(out, add, size);
+   ok = rr_write(path, out, strlen(out));
+   rr_cache_drop();
+   free(out);
+   free(buf);
+   return ok;
+}
+
+/* Best value of this profile; writes the new one if it is better. */
+static int rr_best(unsigned id, int score, bool lower, bool *known)
+{
+   char path[PATH_MAX_LENGTH], add[96];
+   char *line, *next, *out, *buf = rr_profile_file("bestzeiten.tsv", path, sizeof(path));
+   int best = score, value;
+   unsigned have, count = 0, c;
+   long long when, best_when = (long long)time(NULL);
+   size_t size = (buf ? strlen(buf) : 0) + sizeof(add) + 1;
+   *known = false;
+   if (!*path || !(out = (char*)malloc(size)))
+   {
+      free(buf);
+      return score;
+   }
+   *out = '\0';
+   for (line = buf; line && *line; line = next)
+   {
+      if ((next = strchr(line, '\n')))
+         *next++ = '\0';
+      if (sscanf(line, "%u\t%d\t%lld\t%u", &have, &value, &when, &c) == 4 && have == id)
+      {
+         *known = true;
+         count  = c;
+         if (lower ? value <= score : value >= score)
+         {
+            best      = value;
+            best_when = when;
+         }
+         continue;
+      }
+      if (*line)
+      {
+         strlcat(out, line, size);
+         strlcat(out, "\n", size);
+      }
+   }
+   snprintf(add, sizeof(add), "%u\t%d\t%lld\t%u\n", id, best, best_when, count + 1);
+   strlcat(out, add, size);
+   rr_write(path, out, strlen(out));
+   rr_cache_drop();
+   free(out);
+   free(buf);
+   return best;
+}
+
+bool retrorama_server_call(const rc_api_request_t *request,
+      rc_client_server_callback_t callback, void *data, rc_client_t *client)
+{
+   char root[DIR_MAX_LENGTH], what[32], hash[64], path[PATH_MAX_LENGTH], name[160], out[1024];
+   const char *post = request->post_data;
+   const rc_client_game_t *game;
+   if (!retrorama_root(root, sizeof(root)))
+      return false;
+   out[0] = '\0';
+   rr_profile_load();
+   rr_param(post ? post : "", "r", what, sizeof(what));
+
+   if (string_is_equal(what, "login2"))
+   {
+      rr_quote(name, sizeof(name), rr_name);
+      snprintf(out, sizeof(out), "{\"Success\":true,\"User\":\"%s\",\"Token\":\"lokal\",\"Score\":%u,\"SoftcoreScore\":%u,\"Messages\":0}",
+            name, retrorama_xp(), retrorama_xp());
+   }
+   else if (string_is_equal(what, "achievementsets"))
+   {
+      int64_t len = 0;
+      char *buf   = NULL;
+      rr_param(post, "m", hash, sizeof(hash));
+      if (*rr_challenge)
+         snprintf(name, sizeof(name), "%s.json", rr_challenge);
+      else
+         snprintf(name, sizeof(name), "%s.json", rr_safe(hash) ? hash : "x");
+      if (rr_path(path, sizeof(path), *rr_challenge ? "challenges" : "erfolge", name))
+         buf = rr_read(path, &len);
+      RARCH_LOG("[Retrorama] profile \"%s\", %s: %s\n", rr_name, name, buf ? "found" : "none");
+      if (buf)
+      {
+         rr_answer(callback, data, buf, (size_t)len);
+         free(buf);
+         return true;
+      }
+      strlcpy(out, "{\"Success\":false,\"Error\":\"Unknown game\",\"Code\":\"not_found\",\"Status\":404}", sizeof(out));
+   }
+   else if (string_is_equal(what, "startsession"))
+   {
+      char *buf = rr_unlocks();
+      if (buf)
+      {
+         rr_answer(callback, data, buf, strlen(buf));
+         free(buf);
+         return true;
+      }
+   }
+   else if (string_is_equal(what, "awardachievement"))
+   {
+      rc_client_user_game_summary_t sum;
+      const rc_client_achievement_t *a;
+      unsigned id;
+      rr_param(post, "a", name, sizeof(name));
+      id   = (unsigned)strtoul(name, NULL, 10);
+      a    = rc_client_get_achievement_info(client, id);
+      game = rc_client_get_game_info(client);
+      rr_unlock_add(id, a ? a->points : 0, game && game->hash ? game->hash : "");
+      memset(&sum, 0, sizeof(sum));
+      rc_client_get_user_game_summary(client, &sum);
+      snprintf(out, sizeof(out), "{\"Success\":true,\"Score\":%u,\"SoftcoreScore\":%u,\"AchievementID\":%u,\"AchievementsRemaining\":%u}",
+            retrorama_xp(), retrorama_xp(), id, sum.num_core_achievements - sum.num_unlocked_achievements);
+      RARCH_LOG("[Retrorama] unlocked %u for \"%s\", %u XP\n", id, rr_name, retrorama_xp());
+   }
+   else if (string_is_equal(what, "submitlbentry"))
+   {
+      const rc_client_leaderboard_t *lb;
+      unsigned id;
+      int score, best;
+      bool known;
+      rr_param(post, "i", name, sizeof(name));
+      id    = (unsigned)strtoul(name, NULL, 10);
+      rr_param(post, "s", name, sizeof(name));
+      score = (int)strtol(name, NULL, 10);
+      lb    = rc_client_get_leaderboard_info(client, id);
+      best  = rr_best(id, score, lb && lb->lower_is_better, &known);
+      rr_quote(name, sizeof(name), rr_name);
+      snprintf(out, sizeof(out), "{\"Success\":true,\"Response\":{\"Score\":%d,\"BestScore\":%d,"
+            "\"RankInfo\":{\"Rank\":1,\"NumEntries\":\"1\"},\"TopEntries\":[{\"User\":\"%s\",\"Rank\":1,\"Score\":%d}]}}",
+            score, best, name, best);
+      {
+         char msg[96];
+         int t = (int)((int64_t)score * 100 / 60);
+         snprintf(msg, sizeof(msg), "Geschafft in %d:%02d,%02d%s", t / 6000, t / 100 % 60, t % 100,
+               known && best == score ? " · neue Bestzeit" : "");
+         rr_say(msg, 4500);
+      }
+      RARCH_LOG("[Retrorama] challenge %u: %d, best %d%s\n", id, score, best, known ? "" : " (first)");
+   }
+   else if (string_is_equal(what, "ping"))
+      strlcpy(out, "{\"Success\":true}", sizeof(out));
+
+   if (!*out)
+      strlcpy(out, "{\"Success\":false,\"Error\":\"Not available offline\"}", sizeof(out));
+   rr_answer(callback, data, out, strlen(out));
+   return true;
+}
+
+static void rr_say(const char *msg, unsigned ms)
+{
+#ifdef HAVE_GFX_WIDGETS
+   if (dispwidget_get_ptr()->active)
+      gfx_widget_set_generic_message(msg, ms);
+   else
+#endif
+      runloop_msg_queue_push(msg, strlen(msg), 1, ms * 60 / 1000, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+}
+
+void retrorama_challenge_over(bool reached)
+{
+   if (!*rr_challenge)
+      return;
+   rr_again = reached ? 300 : 90;
+   if (!reached)
+      rr_say("Nicht geschafft. Gleich nochmal!", 1200);
+}
+
+void retrorama_challenge_started(const char *name, const char *rule)
+{
+   char msg[256];
+   snprintf(msg, sizeof(msg), "%s · %s", name, rule);
+   rr_say(msg, 2500);
+}
+
+/* Gold brings silver and bronze along: one picture is enough. */
+bool retrorama_popup_wanted(void)
+{
+   bool first = !rr_popup;
+   if (!*rr_challenge)
+      return true;
+   rr_popup   = true;
+   return first;
+}
+
+/* Read and applied right here, between two frames: the normal way of loading is closed while a
+ * challenge runs, together with rewind, slow motion and cheats. */
+static void rr_start_state(void)
+{
+   char path[PATH_MAX_LENGTH], name[80];
+   void *buf   = NULL;
+   int64_t len = 0;
+   bool ok     = false;
+   snprintf(name, sizeof(name), "%s.state", rr_challenge);
+   if (     rr_path(path, sizeof(path), "challenges", name)
+         && filestream_read_file(path, &buf, &len) && buf && len > 0)
+      ok = content_deserialize_state(buf, (size_t)len);
+   free(buf);
+   /* the clock and the conditions start from zero too */
+   rcheevos_reset_game(true);
+   rr_popup = false;
+   RARCH_LOG("[Retrorama] start state of \"%s\": %s\n", rr_challenge, ok ? "loaded" : "FAILED");
+}
+
+void retrorama_frame(void)
+{
+   if (rr_again && !--rr_again && *rr_challenge)
+      rr_start_state();
+}
+
+void retrorama_content_closed(void)
+{
+   rr_challenge[0] = '\0';
+   rr_again        = 0;
+}
+
+void retrorama_game_ready(void)
+{
+   if (*rr_challenge)
+      rr_again = 2;
+}
+
+/* ---- for the menu ---- */
+
+bool retrorama_path(char *s, size_t len, const char *dir, const char *file)
+{
+   return rr_path(s, len, dir, file);
+}
+
+static char *rr_rank_buf(void)
+{
+   char path[PATH_MAX_LENGTH];
+   return rr_path(path, sizeof(path), "profilraenge.tsv", NULL) ? rr_read(path, NULL) : NULL;
+}
+
+/* profilraenge.tsv: level, from how many XP ("alle": for all achievements), name */
+unsigned retrorama_ranks(retrorama_rank_t *r, unsigned max)
+{
+   char *buf = rr_rank_buf(), *line, *next;
+   unsigned n = 0;
+   for (line = buf; line && *line && n < max; line = next)
+   {
+      char *a, *b;
+      if ((next = strchr(line, '\n')))
+         *next++ = '\0';
+      if (!(a = strchr(line, '\t')) || !(b = strchr(a + 1, '\t')))
+         continue;
+      *b++      = '\0';
+      r[n].from = strcmp(a + 1, "alle") ? (unsigned)strtoul(a + 1, NULL, 10) : RETRORAMA_RANK_ALL;
+      rr_first_line(b);
+      strlcpy(r[n].name, b, sizeof(r[n].name));
+      n++;
+   }
+   free(buf);
+   return n;
+}
+
+static void rr_profile_read_dir(retrorama_profile_t *p, const char *dir)
+{
+   static retrorama_rank_t rank[RETRORAMA_RANKS];
+   static unsigned ranks = 0;
+   char path[PATH_MAX_LENGTH], sub[PATH_MAX_LENGTH];
+   char *buf, *line;
+   unsigned i, id, points;
+   long long when;
+
+   memset(p, 0, sizeof(*p));
+   strlcpy(p->id, string_is_equal(dir, RR_FIRST) ? "" : dir, sizeof(p->id));
+   strlcpy(p->name, *p->id ? p->id : "Spieler 1", sizeof(p->name));
+   if (!ranks)
+      ranks = retrorama_ranks(rank, RETRORAMA_RANKS);
+   if (!rr_path(path, sizeof(path), "profile", dir))
+      return;
+   fill_pathname_join_special(sub, path, "name.txt", sizeof(sub));
+   if ((buf = rr_read(sub, NULL)))
+   {
+      rr_first_line(buf);
+      if (*buf)
+         strlcpy(p->name, buf, sizeof(p->name));
+      free(buf);
+   }
+   fill_pathname_join_special(sub, path, "bild.txt", sizeof(sub));
+   if ((buf = rr_read(sub, NULL)))
+   {
+      int a = atoi(buf);
+      if (a >= 0 && a < RETRORAMA_AVATARS)
+         p->avatar = a;
+      free(buf);
+   }
+   fill_pathname_join_special(sub, path, "erfolge.tsv", sizeof(sub));
+   buf = rr_read(sub, NULL);
+   for (line = buf; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL)
+      if (sscanf(line, "%u\t%lld\t%u", &id, &when, &points) == 3)
+      {
+         p->xp += points;
+         p->count++;
+      }
+   free(buf);
+   for (i = 0; i < ranks && rank[i].from != RETRORAMA_RANK_ALL && p->xp >= rank[i].from; i++)
+   {
+      p->level = (int)i;
+      p->from  = rank[i].from;
+      p->next  = (i + 1 < ranks && rank[i + 1].from != RETRORAMA_RANK_ALL) ? rank[i + 1].from : 0;
+      strlcpy(p->rank, rank[i].name, sizeof(p->rank));
+   }
+}
+
+unsigned retrorama_profile_list(retrorama_profile_t *p, unsigned max)
+{
+   char path[PATH_MAX_LENGTH];
+   struct string_list *l;
+   unsigned n = 0;
+   size_t i;
+   if (!max || !rr_path(path, sizeof(path), "profile", NULL))
+      return 0;
+   rr_profile_read_dir(&p[n++], RR_FIRST);
+   if ((l = dir_list_new(path, NULL, true, true, false, false)))
+   {
+      dir_list_sort(l, false);
+      for (i = 0; i < l->size && n < max; i++)
+      {
+         const char *id = path_basename(l->elems[i].data);
+         if (     l->elems[i].attr.i == RARCH_DIRECTORY
+               && rr_safe(id) && !string_is_equal(id, RR_FIRST))
+            rr_profile_read_dir(&p[n++], id);
+      }
+      dir_list_free(l);
+   }
+   return n;
+}
+
+bool retrorama_profile_save(const retrorama_profile_t *p)
+{
+   char path[PATH_MAX_LENGTH], sub[PATH_MAX_LENGTH], b[16];
+   const char *dir = *p->id ? p->id : RR_FIRST;
+   if (!rr_safe(dir) || !rr_path(path, sizeof(path), "profile", dir))
+      return false;
+   if (!path_is_directory(path) && !path_mkdir(path))
+      return false;
+   fill_pathname_join_special(sub, path, "name.txt", sizeof(sub));
+   if (!rr_write(sub, p->name, strlen(p->name)))
+      return false;
+   snprintf(b, sizeof(b), "%d", p->avatar);
+   fill_pathname_join_special(sub, path, "bild.txt", sizeof(sub));
+   rr_profile_read = false;
+   return rr_write(sub, b, strlen(b));
+}
+
+/* The folder's name is not the player's: that one may change and holds any letters. */
+bool retrorama_profile_new(const char *name, char *id, size_t len)
+{
+   retrorama_profile_t p;
+   memset(&p, 0, sizeof(p));
+   snprintf(p.id, sizeof(p.id), "p%lld", (long long)time(NULL));
+   strlcpy(p.name, name, sizeof(p.name));
+   p.avatar = (int)(time(NULL) % RETRORAMA_AVATARS);
+   strlcpy(id, p.id, len);
+   return retrorama_profile_save(&p);
+}
+
+/* The active profile's file, read once and again after a change */
+static bool rr_line_of(const char *name, char **cache, char *owner, unsigned id, char *s, size_t len)
+{
+   char path[PATH_MAX_LENGTH], key[72];
+   char *line;
+   rr_profile_load();
+   snprintf(key, sizeof(key), "%s/", rr_id);
+   if (!*cache || strcmp(owner, key))
+   {
+      free(*cache);
+      if (!(*cache = rr_profile_file(name, path, sizeof(path))))
+         *cache = strdup("");
+      strlcpy(owner, key, 72);
+   }
+   for (line = *cache; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL)
+      if (strtoul(line, NULL, 10) == id)
+      {
+         strlcpy(s, line, len);
+         return true;
+      }
+   return false;
+}
+
+static void rr_cache_drop(void)
+{
+   rr_own_unlocks[0] = rr_own_best[0] = '\0';
+}
+
+bool retrorama_unlocked(unsigned id)
+{
+   char s[64];
+   return rr_line_of("erfolge.tsv", &rr_cache_unlocks, rr_own_unlocks, id, s, sizeof(s));
+}
+
+bool retrorama_best(unsigned id, int *value)
+{
+   char s[64];
+   unsigned have;
+   return rr_line_of("bestzeiten.tsv", &rr_cache_best, rr_own_best, id, s, sizeof(s))
+      && sscanf(s, "%u\t%d", &have, value) == 2;
+}
+
+void retrorama_challenge_order_cancel(void)
+{
+   char path[PATH_MAX_LENGTH];
+   if (rr_path(path, sizeof(path), "start.txt", NULL) && path_is_valid(path))
+      filestream_delete(path);
+}
+
+/* Set when a game goes to another app: coming back from it is not a new evening. */
+void retrorama_pick_skip(void)
+{
+   char path[PATH_MAX_LENGTH];
+   if (rr_path(path, sizeof(path), "zurueck.txt", NULL))
+      rr_write(path, "1", 1);
+}
+
+bool retrorama_pick_skipped(void)
+{
+   char path[PATH_MAX_LENGTH];
+   if (rr_played) /* the app starts itself anew with a game between some cores */
+      return true;
+   if (!rr_path(path, sizeof(path), "zurueck.txt", NULL) || !path_is_valid(path))
+      return false;
+   filestream_delete(path);
+   return true;
+}
