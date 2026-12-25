@@ -1073,7 +1073,8 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
 
 bool menu_game_info_band(int *sign, uint32_t *accent, float *clock)
 {
-   if (!*gi_skin || !gi_tex || !GFX_SURFACE_HANDLE(gi_tex) || !gi_draw.g.serial)
+   gfx_surface_t *tex = GI_TAKE(gi_tex);
+   if (!GFX_SURFACE_HANDLE(tex) || !gi_draw.g.serial)
       return false;
    *sign   = gi_rect[GI_S_GOALS].w;
    *accent = gi_accent;
