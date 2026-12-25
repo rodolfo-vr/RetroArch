@@ -88,7 +88,7 @@ static unsigned gi_opened;         /* counts the openings of the page */
 
 /* The thread that draws may be in the middle of a frame with a picture the
  * page gives up: it goes a while later, menu_game_info_tick() */
-#define GI_OLD      16
+#define GI_OLD      40
 #define GI_OLD_USEC 500000
 static struct { gfx_surface_t *surface; retro_time_t since; } gi_old[GI_OLD];
 
@@ -499,10 +499,13 @@ void menu_game_info_tick(void)
    }
 }
 
+static void ti_end(void);
+
 void menu_game_info_context_destroy(void)
 {
    int i;
    menu_game_info_reset();
+   ti_end();
    for (i = 0; i < GI_OLD; i++)
    {
       gfx_surface_free(gi_old[i].surface);
@@ -1272,4 +1275,242 @@ void menu_game_info_draw(const menu_game_info_view_t *v)
 
    y = gi_section(v, "DARUM BEST OF", &gi_draw.why,  x, y, accent, s);
    gi_section(v,     "DAS SPIEL",     &gi_draw.text, x, y, accent, s);
+}
+
+/* ---- the title ----
+ *
+ * The first picture of the evening, behind "who plays?": the whole screen is
+ * the world of one console, every few seconds the next one comes in blocks,
+ * the figures of all of them run past, and the name stands above, each letter
+ * from another machine. Pictures: retrorama/stil, retrorama/titel/name.png. */
+#define TI_LETTERS    9
+#define TI_STAY       6500000   /* a world */
+#define TI_WIPE       900000    /* the next one comes */
+#define TI_CARDS      2600000   /* the scene alone, at most */
+#define TI_COLS       24
+#define TI_ROWS       13
+
+static const char * const ti_worlds[] = {
+   "snes", "md", "n64", "nes", "arc", "gb", "gba", "dc", "atari", "ps1", "gc", "sms", "ds"};
+static const char * const ti_runs[] = {
+   "held", "roboter", "flug-geist", "katze", "ritter", "pinguin", "soldat",
+   "kart", "block", "agent", "flug-raumschiff", "kaempfer", "ball"};
+#define TI_WORLDS ((int)ARRAY_SIZE(ti_worlds))
+#define TI_RUNS   ((int)ARRAY_SIZE(ti_runs))
+
+typedef struct
+{
+   gfx_surface_t *now, *next;
+   retro_time_t since;          /* up since */
+   retro_time_t wipe;           /* the next one comes since, 0: not yet */
+   retro_time_t start;
+   retro_time_t cards;          /* who plays: on the screen since */
+} ti_scene_t;
+
+static ti_scene_t ti_m;                /* the main thread's own */
+static ti_scene_t ti_slot[3];
+static retro_atomic_int_t ti_front;
+static gfx_surface_t *ti_name;
+static gfx_surface_t *ti_run[ARRAY_SIZE(ti_runs)];
+static int ti_world;
+
+static void ti_publish(void)
+{
+   int slot      = (retro_atomic_load_acquire_int(&ti_front) + 1) % 3;
+   ti_slot[slot] = ti_m;
+   retro_atomic_store_release_int(&ti_front, slot);
+}
+
+static void ti_load_world(gfx_surface_t **slot)
+{
+   char sub[64];
+   snprintf(sub, sizeof(sub), "stil/%s-grund.png", ti_worlds[ti_world]);
+   gi_submit(slot, sub);
+}
+
+static void ti_end(void)
+{
+   int i;
+   gfx_surface_t *now = ti_m.now, *next = ti_m.next;
+   memset(&ti_m, 0, sizeof(ti_m));
+   ti_publish();
+   gi_retire(&now);
+   gi_retire(&next);
+   gi_retire(&ti_name);
+   for (i = 0; i < TI_RUNS; i++)
+      gi_retire(&ti_run[i]);
+}
+
+void menu_title_render(bool shown, bool hurry)
+{
+   char path[PATH_MAX_LENGTH];
+   retro_time_t t = cpu_features_get_time_usec();
+   if (!shown)
+   {
+      if (ti_m.start)
+         ti_end();
+      return;
+   }
+   if (!ti_m.start)
+   {
+      int i;
+      gi_dir(path, sizeof(path), "titel/name.png");
+      if (!path_is_valid(path))
+         return;
+      ti_m.start = t;
+      ti_world   = (int)((t / 1000) % TI_WORLDS);
+      ti_load_world(&ti_m.now);
+      gi_submit(&ti_name, "titel/name.png");
+      for (i = 0; i < TI_RUNS; i++)
+      {
+         char sub[64];
+         snprintf(sub, sizeof(sub), "stil/laeufer/%s.png", ti_runs[i]);
+         gi_submit(&ti_run[i], sub);
+      }
+   }
+   if (!ti_m.since)
+   {
+      /* the clock starts with the first picture, not with the wish for it */
+      if (!GFX_SURFACE_HANDLE(ti_m.now) && t - ti_m.start < 3000000)
+         return;
+      ti_m.since = t;
+      ti_m.start = t;
+   }
+   if (!ti_m.cards && (hurry || t - ti_m.start > TI_CARDS))
+      ti_m.cards = t;
+   if (!ti_m.next)
+   {
+      if (t - ti_m.since > TI_STAY / 2)
+      {
+         ti_world = (ti_world + 1) % TI_WORLDS;
+         ti_load_world(&ti_m.next);
+      }
+   }
+   else if (!ti_m.wipe)
+   {
+      if (t - ti_m.since > TI_STAY && GFX_SURFACE_HANDLE(ti_m.next))
+         ti_m.wipe = t;
+   }
+   else if (t - ti_m.wipe > TI_WIPE + 100000)
+   {
+      gfx_surface_t *old = ti_m.now;
+      ti_m.now   = ti_m.next;
+      ti_m.next  = NULL;
+      ti_m.wipe  = 0;
+      ti_m.since = t;
+      ti_publish();
+      gi_retire(&old);
+   }
+   ti_publish();
+}
+
+bool menu_title_cards(void)
+{
+   return !ti_m.start || ti_m.cards;
+}
+
+/* The picture fills the screen and drifts a little to the side */
+static void ti_view(const menu_game_info_view_t *v, gfx_surface_t *w, float t,
+      float *sx, float *sw, float *th)
+{
+   float tw = (float)VIDEO_SCALE_W(w->dims);
+   float vw = (float)VIDEO_SCALE_W(v->video_dims);
+   float vh = (float)VIDEO_SCALE_H(v->video_dims);
+   *th      = (float)VIDEO_SCALE_H(w->dims);
+   *sw      = *th * vw / vh;
+   if (*sw > tw)
+      *sw   = tw;
+   *sx      = (tw - *sw) * (0.5f - 0.5f * cosf(t * 0.22f));
+}
+
+bool menu_title_draw(const menu_game_info_view_t *v, float *cards)
+{
+   ti_scene_t c       = ti_slot[retro_atomic_load_acquire_int(&ti_front)];
+   gfx_surface_t *nam = GI_TAKE(ti_name);
+   retro_time_t now   = cpu_features_get_time_usec();
+   float vw           = (float)VIDEO_SCALE_W(v->video_dims);
+   float vh           = (float)VIDEO_SCALE_H(v->video_dims);
+   float s            = vh / 1080.0f;
+   float t            = (float)(now - c.start) / 1000000.0f;
+   float sx, sw, th;
+   int i;
+
+   /* 0: there is no title */
+   *cards = !c.start ? 0.0f : c.cards ? (float)(now - c.cards) / 1000000.0f + 0.001f : -1.0f;
+   if (!c.since || !GFX_SURFACE_HANDLE(c.now))
+      return false;
+
+   ti_view(v, c.now, t, &sx, &sw, &th);
+   gi_begin(c.now, (float)VIDEO_SCALE_W(c.now->dims), th);
+   gi_put(v, sx, 0.0f, sw, th, 0.0f, 0.0f, vw, vh, 0.0f, false, 1.0f);
+   gi_flush(v);
+
+   if (c.wipe && c.next && GFX_SURFACE_HANDLE(c.next))
+   {
+      /* blocks, from the lower left to the upper right, some of them early */
+      float w = (float)(now - c.wipe) / (float)TI_WIPE;
+      ti_view(v, c.next, t, &sx, &sw, &th);
+      gi_begin(c.next, (float)VIDEO_SCALE_W(c.next->dims), th);
+      for (i = 0; i < TI_COLS * TI_ROWS; i++)
+      {
+         int x    = i % TI_COLS, y = i / TI_COLS;
+         float at = ((float)x / TI_COLS * 0.7f + (float)(TI_ROWS - 1 - y) / TI_ROWS * 0.3f) * 0.75f
+                  + (float)((x * 37 + y * 91) % 17) / 17.0f * 0.25f;
+         if (w < at)
+            continue;
+         if (gi_strip.num + 6 > GI_STRIP)
+            gi_flush(v);
+         gi_put(v, sx + sw * x / TI_COLS, th * y / TI_ROWS, sw / TI_COLS, th / TI_ROWS,
+               vw * x / TI_COLS, vh * y / TI_ROWS, vw / TI_COLS, vh / TI_ROWS, 0.0f, false, 1.0f);
+      }
+      gi_flush(v);
+   }
+
+   /* The parade: all of them, one behind the other, again and again */
+   {
+      float gap = 330.0f * s;
+      float len = gap * TI_RUNS;
+      for (i = 0; i < TI_RUNS; i++)
+      {
+         gfx_surface_t *r = GI_TAKE(ti_run[i]);
+         float x, tw, fw, up = 96.0f * s;
+         if (!GFX_SURFACE_HANDLE(r))
+            continue;
+         tw = (float)VIDEO_SCALE_W(r->dims);
+         th = (float)VIDEO_SCALE_H(r->dims);
+         fw = tw / 6.0f;
+         x  = fmodf(t * 250.0f * s - (float)i * gap + len * 8.0f, len) - 300.0f * s;
+         if (x > vw)
+            continue;
+         if (!strncmp(ti_runs[i], "flug-", 5))
+            up += (84.0f + 24.0f * sinf(t * 2.7f + i)) * s;
+         gi_begin(r, tw, th);
+         gi_put(v, fw * ((int)(t * 12.0f + i) % 6), 0.0f, fw, th, x, vh - up - th * s,
+               fw * s, th * s, 0.0f, false, 1.0f);
+         gi_flush(v);
+      }
+   }
+
+   /* The name: the letters fall in one after the other, then a wave goes through */
+   if (GFX_SURFACE_HANDLE(nam))
+   {
+      float tw = (float)VIDEO_SCALE_W(nam->dims) / TI_LETTERS;
+      /* it makes room for the cards */
+      float k  = *cards < 0.0f ? 0.0f : gi_bounce(*cards / 0.5f);
+      float z  = s * (1.0f - 0.38f * k);
+      float y0 = (190.0f - 172.0f * k) * s;
+      th = (float)VIDEO_SCALE_H(nam->dims);
+      gi_begin(nam, tw * TI_LETTERS, th);
+      for (i = 0; i < TI_LETTERS; i++)
+      {
+         float in = gi_bounce((t - 0.12f - i * 0.09f) / 0.5f);
+         float wv = fmodf(t, 4.0f) - 2.0f - i * 0.07f;
+         float up = wv > 0.0f && wv < 0.4f ? sinf(wv / 0.4f * 3.14159f) : 0.0f;
+         gi_put(v, tw * i, 0.0f, tw, th, vw * 0.5f + ((float)i - TI_LETTERS * 0.5f) * tw * z,
+               y0 - (1.0f - in) * 560.0f * s - up * 34.0f * z, tw * z, th * z,
+               up * 0.06f, false, 1.0f);
+      }
+      gi_flush(v);
+   }
+   return true;
 }
