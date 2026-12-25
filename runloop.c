@@ -267,6 +267,16 @@ static LONG WINAPI runloop_core_guard_fn(PEXCEPTION_POINTERS ep)
    rip = (ULONG_PTR)ep->ContextRecord->Rip;
    if ((ULONG_PTR)ep->ExceptionRecord->ExceptionAddress != rip)
       return EXCEPTION_CONTINUE_SEARCH;
+   /* Only a fault on fetching the instruction itself means that the code
+    * is gone. The next core is often loaded where the last one was, and
+    * its own reads and writes may fault on purpose (Flycast maps its
+    * block table that way, Mupen64Plus-Next its fast memory). Answering
+    * those with a return sent the core to whatever was on the stack:
+    * Dreamcast after N64 died with its first block, and N64 after
+    * Dreamcast as well. */
+   if (     ep->ExceptionRecord->NumberParameters < 2
+         || ep->ExceptionRecord->ExceptionInformation[1] != rip)
+      return EXCEPTION_CONTINUE_SEARCH;
    for (i = 0; i < sizeof(runloop_core_gone) / sizeof(runloop_core_gone[0]); i++)
    {
       if (     runloop_core_gone[i].base
@@ -294,6 +304,19 @@ static void runloop_core_guard_refresh(void)
    if (runloop_core_guard)
       RemoveVectoredExceptionHandler(runloop_core_guard);
    runloop_core_guard = AddVectoredExceptionHandler(1, runloop_core_guard_fn);
+}
+
+/* A core is loaded at @base: what was unloaded from there is no longer
+ * a place without code. The entry stays in use (base 1, never matches),
+ * the guard is only kept while the first one is set. */
+static void runloop_core_guard_alive(ULONG_PTR base, ULONG_PTR end)
+{
+   size_t i;
+   for (i = 0; i < sizeof(runloop_core_gone) / sizeof(runloop_core_gone[0]); i++)
+      if (     runloop_core_gone[i].base
+            && runloop_core_gone[i].base < end
+            && runloop_core_gone[i].end  > base)
+         runloop_core_gone[i].base = runloop_core_gone[i].end = 1;
 }
 
 static void runloop_core_guard_after_unload(ULONG_PTR base, ULONG_PTR end)
@@ -508,6 +531,8 @@ static void runloop_core_veh_track(dylib_t lib)
          break;
       }
    }
+   runloop_core_guard_alive((ULONG_PTR)base,
+         (ULONG_PTR)base + nt->OptionalHeader.SizeOfImage);
    runloop_core_guard_refresh();
    runloop_core_mem_owner = (ULONG_PTR)base;
    dir = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
