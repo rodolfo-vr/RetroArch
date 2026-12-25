@@ -10895,8 +10895,11 @@ static void ozone_game_info_render(ozone_handle_t *ozone)
    if (!(ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
          | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS)))
    {
-      if (ozone->animations.fullscreen_thumbnail_alpha <= 0.0f)
+      if (ozone->game_info && ozone->animations.fullscreen_thumbnail_alpha <= 0.0f)
+      {
          ozone->game_info = false;
+         menu_game_info_reset();
+      }
       return;
    }
    if (     !ozone_is_kino(ozone)
@@ -12278,6 +12281,7 @@ static void ozone_draw_footer(
 
    ozone->footer_labels.metadata_override.show     =
             ozone->footer_labels.fullscreen_thumbnails.show
+         && !ozone->game_info
          && ozone_metadata_override_available(ozone,
                   video_info->menu.left_thumbnails);
 

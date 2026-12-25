@@ -44,7 +44,11 @@ static game_info_t gi_slot[3];
 static retro_atomic_int_t gi_front;
 static unsigned gi_serial;
 
-static char *gi_idx;               /* the index of gi_db */
+/* Both files of gi_db stay in memory while the page is up, so that going from
+ * game to game never waits for the disk. A few MB at most, freed with the page. */
+static char *gi_idx;
+static char *gi_txt;
+static int64_t gi_txt_len;
 static char gi_db[256];
 static char gi_key[512];
 static char gi_levels[GI_LEVELS][48];
@@ -101,7 +105,10 @@ static void gi_load_index(const char *db)
    if (string_is_equal(db, gi_db))
       return;
    free(gi_idx);
-   gi_idx = NULL;
+   free(gi_txt);
+   gi_idx     = NULL;
+   gi_txt     = NULL;
+   gi_txt_len = 0;
    strlcpy(gi_db, db, sizeof(gi_db));
    strlcpy(file, db, sizeof(file));
    path_remove_extension(file);
@@ -109,6 +116,10 @@ static void gi_load_index(const char *db)
    gi_dir(path, sizeof(path), sub);
    if (path_is_valid(path))
       filestream_read_file(path, (void**)&gi_idx, &len);
+   snprintf(sub, sizeof(sub), "info/%s.txt", file);
+   gi_dir(path, sizeof(path), sub);
+   if (gi_idx && path_is_valid(path))
+      filestream_read_file(path, (void**)&gi_txt, &gi_txt_len);
 }
 
 /* file<TAB>game<TAB>offset<TAB>length */
@@ -189,37 +200,35 @@ static void gi_parse(game_info_t *g, char *s)
 
 static bool gi_read(game_info_t *g, const char *stem)
 {
-   char path[PATH_MAX_LENGTH];
-   char file[300];
-   char sub[320];
    int64_t offset = 0;
    int64_t length = 0;
    char *buf;
-   RFILE *f;
-   bool ret = false;
 
-   if (!gi_find(stem, &offset, &length))
+   if (     !gi_txt
+         || !gi_find(stem, &offset, &length)
+         || offset + length > gi_txt_len
+         || !(buf = (char*)malloc((size_t)length + 1)))
       return false;
-   strlcpy(file, gi_db, sizeof(file));
-   path_remove_extension(file);
-   snprintf(sub, sizeof(sub), "info/%s.txt", file);
-   gi_dir(path, sizeof(path), sub);
-   if (!(buf = (char*)malloc((size_t)length + 1)))
-      return false;
-   if ((f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE)))
-   {
-      if (     filestream_seek(f, offset, RETRO_VFS_SEEK_POSITION_START) >= 0
-            && filestream_read(f, buf, length) == length)
-      {
-         buf[length] = '\0';
-         gi_parse(g, buf);
-         ret = true;
-      }
-      filestream_close(f);
-   }
+   memcpy(buf, gi_txt + offset, (size_t)length);
+   buf[length] = '\0';
+   gi_parse(g, buf);
    free(buf);
-   return ret;
+   return true;
+}
+
+/* The file's name without extension; of "set.zip#game.sfc" that is "set" */
+static void gi_stem(char *s, size_t len, const char *path)
+{
+   const char *p;
+   const char *base = path;
+   char *inner;
+   for (p = path; *p && strncmp(p, ".zip#", 5) && strncmp(p, ".7z#", 4); p++)
+      if (*p == '/' || *p == '\\')
+         base = p + 1;
+   strlcpy(s, base, len);
+   if ((inner = strstr(s, ".zip#")) || (inner = strstr(s, ".7z#")))
+      *strchr(inner, '#') = '\0';
+   path_remove_extension(s);
 }
 
 void menu_game_info_select(const char *db_name, const char *content_path)
@@ -234,7 +243,8 @@ void menu_game_info_select(const char *db_name, const char *content_path)
       db_name      = "";
       content_path = "";
    }
-   snprintf(key, sizeof(key), "%s|%s", db_name, path_basename(content_path));
+   gi_stem(stem, sizeof(stem), content_path);
+   snprintf(key, sizeof(key), "%s|%s", db_name, stem);
    if (string_is_equal(key, gi_key))
       return;
    strlcpy(gi_key, key, sizeof(gi_key));
@@ -246,8 +256,6 @@ void menu_game_info_select(const char *db_name, const char *content_path)
    {
       gi_load_levels();
       gi_load_index(db_name);
-      strlcpy(stem, path_basename(content_path), sizeof(stem));
-      path_remove_extension(stem);
       if (gi_read(g, stem))
          g->serial = ++gi_serial;
    }
@@ -257,7 +265,10 @@ void menu_game_info_select(const char *db_name, const char *content_path)
 void menu_game_info_reset(void)
 {
    free(gi_idx);
+   free(gi_txt);
    gi_idx          = NULL;
+   gi_txt          = NULL;
+   gi_txt_len      = 0;
    gi_db[0]        = '\0';
    gi_key[0]       = '\0';
    gi_levels[0][0] = '\0';
