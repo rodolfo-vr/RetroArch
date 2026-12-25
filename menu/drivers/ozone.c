@@ -10913,6 +10913,8 @@ static void ozone_kino_context_reset(ozone_handle_t *ozone, bool supports_rgba)
 
 static void ozone_kino_context_destroy(ozone_handle_t *ozone)
 {
+   /* its pictures go with the context: a game was started from the page */
+   menu_game_info_reset();
 #ifdef HAVE_CHEEVOS
    menu_retrorama_context_destroy();
 #endif
