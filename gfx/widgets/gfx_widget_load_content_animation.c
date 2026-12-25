@@ -30,6 +30,11 @@
 
 #ifdef HAVE_MENU
 #include "../../menu/menu_driver.h"
+#include "../../menu/menu_system_style.h"
+#include "../../tasks/task_content.h"
+#include "../../runloop.h"
+#include <features/features_cpu.h>
+#include <playlists/label_sanitization.h>
 #include <compat/strl.h>
 #include <queues/mpsc_stack.h>
 #endif
@@ -183,6 +188,376 @@ static gfx_widget_load_content_animation_state_t p_w_load_content_animation_st =
    {'\0'},                             /* icon_file */
    {'\0'}                              /* icon_path */
 };
+
+#if defined(HAVE_MENU) && defined(HAVE_OZONE)
+/* ---- the loading screen of the theme "kino" ----
+ *
+ * A full screen in the light of the system: cover, title, system. It
+ * comes up over the menu before the old session closes (the load waits
+ * for it, see gfx_widget_load_content_covering()), stays over the
+ * driver reinit and goes once the game has drawn some frames. */
+#define KINO_LOAD_FADE_IN_US   180000
+#define KINO_LOAD_READY_US     320000
+#define KINO_LOAD_FADE_OUT_US  380000
+#define KINO_LOAD_AFTER_US     500000
+#define KINO_LOAD_AFTER_FRAMES 12
+
+static struct
+{
+   gfx_surface_t *base;
+   gfx_surface_t *cover;
+   gfx_surface_t *art;
+   retro_time_t start;     /* card came up */
+   retro_time_t loaded;    /* load seen through; 0 before */
+   retro_time_t out;       /* fade out began; 0 before */
+   unsigned frames;        /* since loaded */
+   float color[3];
+   bool active;
+   char title[256];
+   char system[64];
+   char art_file[24];
+   char cover_path[PATH_MAX_LENGTH];
+} kino_load;
+
+static void kino_load_free_textures(void)
+{
+   gfx_surface_free(kino_load.base);
+   gfx_surface_free(kino_load.cover);
+   gfx_surface_free(kino_load.art);
+   kino_load.base  = NULL;
+   kino_load.cover = NULL;
+   kino_load.art   = NULL;
+}
+
+static void kino_load_textures(void)
+{
+   char path[PATH_MAX_LENGTH];
+   char file[64];
+   bool rgba = gfx_surface_wants_rgba();
+
+   menu_system_style_path(path, sizeof(path), "base.png");
+   gfx_surface_submit_file(gfx_surface_still(&kino_load.base,
+         TEXTURE_FILTER_LINEAR), path, rgba);
+   snprintf(file, sizeof(file), "art/%s.png",
+         *kino_load.art_file ? kino_load.art_file : "own");
+   menu_system_style_path(path, sizeof(path), file);
+   gfx_surface_submit_file(gfx_surface_still(&kino_load.art,
+         TEXTURE_FILTER_LINEAR), path, rgba);
+   if (*kino_load.cover_path && path_is_valid(kino_load.cover_path))
+      gfx_surface_submit_file(gfx_surface_still(&kino_load.cover,
+            TEXTURE_FILTER_MIPMAP_LINEAR), kino_load.cover_path, rgba);
+}
+
+static void kino_load_stop(void)
+{
+   kino_load.active = false;
+   kino_load_free_textures();
+}
+
+/* The card is up but not yet to be seen in full: the load waits. */
+bool gfx_widget_load_content_covering(void)
+{
+   return kino_load.active && !kino_load.loaded
+      && cpu_features_get_time_usec() - kino_load.start < KINO_LOAD_READY_US;
+}
+
+/* Main thread, once per frame */
+static void kino_load_iterate(void)
+{
+   retro_time_t now;
+   if (!kino_load.active)
+      return;
+   now = cpu_features_get_time_usec();
+   if (!kino_load.loaded)
+   {
+      if (!task_content_is_loading())
+      {
+         kino_load.loaded = now;
+         kino_load.frames = 0;
+      }
+      return;
+   }
+   kino_load.frames++;
+   if (!kino_load.out)
+   {
+      if (     kino_load.frames >= KINO_LOAD_AFTER_FRAMES
+            && now - kino_load.loaded >= KINO_LOAD_AFTER_US)
+         kino_load.out = now;
+   }
+   else if (now - kino_load.out >= KINO_LOAD_FADE_OUT_US)
+      kino_load_stop();
+}
+
+/* Splits @s where it gets wider than @room; returns the second line or NULL */
+static char *kino_load_split(gfx_widget_font_data_t *font, char *s, float room)
+{
+   size_t cut = strlen(s);
+   if (font_driver_get_message_width(font->font, s, cut, 1.0f) <= room)
+      return NULL;
+   /* a subtitle goes on the second line */
+   {
+      char *sub = strstr(s, " - ");
+      if (sub && font_driver_get_message_width(font->font, s, sub - s, 1.0f) <= room)
+      {
+         *sub = '\0';
+         return sub + 3;
+      }
+   }
+   while (cut > 0)
+   {
+      do { cut--; } while (cut > 0 && s[cut] != ' ');
+      if (cut && font_driver_get_message_width(font->font, s, cut, 1.0f) <= room)
+      {
+         s[cut] = '\0';
+         return s + cut + 1;
+      }
+   }
+   return NULL;
+}
+
+static float kino_load_text_width(gfx_widget_font_data_t *font_title,
+      gfx_widget_font_data_t *font_text, float room)
+{
+   char line[300];
+   char *second;
+   float a, b = 0.0f, c;
+   strlcpy(line, kino_load.title, sizeof(line));
+   second = kino_load_split(font_title, line, room);
+   a      = font_driver_get_message_width(font_title->font, line, strlen(line), 1.0f);
+   if (second)
+      b   = font_driver_get_message_width(font_title->font, second, strlen(second), 1.0f);
+   c      = font_driver_get_message_width(font_text->font, kino_load.system,
+         strlen(kino_load.system), 1.0f);
+   if (b > a) a = b;
+   if (c > a) a = c;
+   return a > room ? room : a;
+}
+
+static void kino_load_frame(video_frame_info_t *video_info,
+      dispgfx_widget_t *p_dispwidget, gfx_display_t *p_disp)
+{
+   int i;
+   float col[16];
+   float white[16];
+   char line[300];
+   retro_time_t now  = cpu_features_get_time_usec();
+   unsigned dims     = video_info->dims;
+   unsigned width    = VIDEO_SCALE_W(dims);
+   unsigned height   = VIDEO_SCALE_H(dims);
+   void *userdata    = video_info->userdata;
+   uintptr_t base    = GFX_SURFACE_HANDLE(kino_load.base);
+   uintptr_t cover   = GFX_SURFACE_HANDLE(kino_load.cover);
+   uintptr_t art     = GFX_SURFACE_HANDLE(kino_load.art);
+   float unit        = (float)height / 1080.0f;
+   float alpha       = kino_load.out
+         ? 1.0f - (float)(now - kino_load.out) / KINO_LOAD_FADE_OUT_US
+         : (float)(now - kino_load.start)      / KINO_LOAD_FADE_IN_US;
+   float text_x      = (float)width * 0.5f;
+   gfx_widget_font_data_t *font_title = &p_dispwidget->gfx_widget_fonts.title;
+   gfx_widget_font_data_t *font_text  = &p_dispwidget->gfx_widget_fonts.regular;
+   enum text_alignment align          = TEXT_ALIGN_CENTER;
+   uint32_t text_alpha;
+   float text_y;
+
+   if (alpha > 1.0f)
+      alpha = 1.0f;
+   if (alpha <= 0.0f)
+      return;
+   text_alpha = (uint32_t)(alpha * 255.0f);
+
+   for (i = 0; i < 4; i++)
+   {
+      col[i * 4 + 0] = 0.018f + kino_load.color[0] * 0.10f;
+      col[i * 4 + 1] = 0.020f + kino_load.color[1] * 0.10f;
+      col[i * 4 + 2] = 0.040f + kino_load.color[2] * 0.10f;
+      col[i * 4 + 3] = alpha;
+   }
+   gfx_display_draw_quad(p_disp, userdata, dims, 0, 0, dims, dims, col, NULL);
+
+   for (i = 0; i < 16; i++)
+      white[i] = 1.0f;
+   if (base)
+   {
+      for (i = 0; i < 4; i++)
+      {
+         col[i * 4 + 0] = kino_load.color[0] * 0.95f + 0.035f;
+         col[i * 4 + 1] = kino_load.color[1] * 0.95f + 0.045f;
+         col[i * 4 + 2] = kino_load.color[2] * 0.95f + 0.110f;
+         col[i * 4 + 3] = alpha;
+      }
+      gfx_display_blend_begin(p_disp->dispctx, userdata);
+      gfx_widgets_draw_icon(userdata, p_disp, dims, dims, base,
+            0, 0, 0.0f, 1.0f, 0.0f, col);
+      gfx_display_blend_end(p_disp->dispctx, userdata);
+   }
+
+   if (cover)
+   {
+      /* The cover left of the middle, the text beside it */
+      unsigned tex_w = VIDEO_SCALE_W(kino_load.cover->dims);
+      unsigned tex_h = VIDEO_SCALE_H(kino_load.cover->dims);
+      float max_w    = 620.0f * unit;
+      float max_h    = 640.0f * unit;
+      float scale    = (tex_w && tex_h) ? max_h / (float)tex_h : 1.0f;
+      float w, h, x, y;
+      if ((float)tex_w * scale > max_w)
+         scale       = max_w / (float)tex_w;
+      w              = (float)tex_w * scale;
+      h              = (float)tex_h * scale;
+      x              = ((float)width - (w + 72.0f * unit + kino_load_text_width(
+            font_title, font_text, (float)width - w - 312.0f * unit))) * 0.5f;
+      y              = ((float)height - h) * 0.5f;
+
+      for (i = 0; i < 4; i++)
+      {
+         col[i * 4 + 0] = col[i * 4 + 1] = col[i * 4 + 2] = 0.0f;
+         col[i * 4 + 3] = alpha * 0.40f;
+      }
+      gfx_display_draw_quad(p_disp, userdata, dims,
+            (int)(x + 10.0f * unit), (int)(y + 14.0f * unit),
+            VIDEO_SCALE_PACK((unsigned)w, (unsigned)h), dims, col, NULL);
+      gfx_display_set_alpha(white, alpha);
+      gfx_display_blend_begin(p_disp->dispctx, userdata);
+      gfx_widgets_draw_icon(userdata, p_disp, dims,
+            VIDEO_SCALE_PACK((unsigned)w, (unsigned)h), cover,
+            x, y, 0.0f, 1.0f, 0.0f, white);
+      gfx_display_blend_end(p_disp->dispctx, userdata);
+      text_x         = x + w + 72.0f * unit;
+      text_y         = (float)height * 0.5f;
+      align          = TEXT_ALIGN_LEFT;
+   }
+   else
+   {
+      /* No cover: the system's controller in its place, above the text */
+      float size     = 340.0f * unit;
+      text_y         = (float)height * 0.66f;
+      if (art)
+      {
+         gfx_display_set_alpha(white, alpha * 0.92f);
+         gfx_display_blend_begin(p_disp->dispctx, userdata);
+         gfx_widgets_draw_icon(userdata, p_disp, dims,
+               VIDEO_SCALE_PACK((unsigned)size, (unsigned)size), art,
+               ((float)width - size) * 0.5f, (float)height * 0.22f,
+               0.0f, 1.0f, 0.0f, white);
+         gfx_display_blend_end(p_disp->dispctx, userdata);
+      }
+   }
+
+   /* Title, on two lines when it is too long for one */
+   {
+      char *second;
+      float room     = (align == TEXT_ALIGN_LEFT)
+            ? (float)width - text_x - 80.0f * unit
+            : (float)width - 160.0f * unit;
+      float step     = font_title->line_height;
+      strlcpy(line, kino_load.title, sizeof(line));
+      if ((second = kino_load_split(font_title, line, room)))
+         text_y     -= step * 0.5f;
+      gfx_widgets_draw_text(font_title, line, text_x,
+            text_y + font_title->line_centre_offset - step * 0.35f, dims,
+            COLOR_TEXT_ALPHA(0xFFFFFFFF, text_alpha), align, true);
+      if (second)
+      {
+         text_y     += step;
+         gfx_widgets_draw_text(font_title, second, text_x,
+               text_y + font_title->line_centre_offset - step * 0.35f, dims,
+               COLOR_TEXT_ALPHA(0xFFFFFFFF, text_alpha), align, true);
+      }
+      text_y        += step * 0.55f;
+   }
+   gfx_widgets_draw_text(font_text, kino_load.system, text_x,
+         text_y + font_text->line_centre_offset, dims,
+         COLOR_TEXT_ALPHA(0xD9DEEEFF, text_alpha), align, true);
+
+   /* A line of light under the text, as long as the load has come */
+   {
+      float len      = 360.0f * unit;
+      float bar_x    = (align == TEXT_ALIGN_LEFT) ? text_x : text_x - len * 0.5f;
+      float bar_y    = text_y + 62.0f * unit;
+      float done     = kino_load.loaded ? 1.0f
+            : 0.12f + 0.58f * (float)(now - kino_load.start) / 700000.0f;
+      if (done > 0.70f && !kino_load.loaded)
+         done        = 0.70f;
+      for (i = 0; i < 16; i++)
+         col[i]      = ((i & 3) == 3) ? alpha * 0.22f : 1.0f;
+      gfx_display_draw_quad(p_disp, userdata, dims, (int)bar_x, (int)bar_y,
+            VIDEO_SCALE_PACK((unsigned)len, (unsigned)(6.0f * unit)), dims, col, NULL);
+      for (i = 0; i < 4; i++)
+      {
+         col[i * 4 + 0] = kino_load.color[0] * 0.45f + 0.55f;
+         col[i * 4 + 1] = kino_load.color[1] * 0.45f + 0.55f;
+         col[i * 4 + 2] = kino_load.color[2] * 0.45f + 0.55f;
+         col[i * 4 + 3] = alpha;
+      }
+      gfx_display_draw_quad(p_disp, userdata, dims, (int)bar_x, (int)bar_y,
+            VIDEO_SCALE_PACK((unsigned)(len * done), (unsigned)(6.0f * unit)), dims, col, NULL);
+   }
+   gfx_widgets_flush_text(dims, font_title);
+   gfx_widgets_flush_text(dims, font_text);
+}
+
+/* "Legend of Zelda, The - A Link to the Past" reads
+ * "The Legend of Zelda - A Link to the Past" */
+static void kino_load_tidy_title(char *s, size_t len)
+{
+   static const char *articles[] = { ", The", ", A", ", An" };
+   unsigned i;
+   for (i = 0; i < 3; i++)
+   {
+      char tidy[256];
+      size_t alen = strlen(articles[i]);
+      char *at    = strstr(s, articles[i]);
+      if (!at || (at[alen] && strncmp(at + alen, " - ", 3)))
+         continue;
+      snprintf(tidy, sizeof(tidy), "%s %.*s%s", articles[i] + 2,
+            (int)(at - s), s, at + alen);
+      strlcpy(s, tidy, len);
+      return;
+   }
+}
+
+/* Main thread: takes over a start whose names are resolved */
+static void kino_load_start(const char *content_name, const char *system_name)
+{
+   const menu_system_style_t *style      = NULL;
+   struct menu_state *menu_st            = menu_state_get_ptr();
+   gfx_thumbnail_path_data_t *path_data  = menu_st->thumbnail_path_data;
+
+   menu_system_style_load();
+   kino_load_stop();
+   strlcpy(kino_load.title, content_name, sizeof(kino_load.title));
+   label_remove_parens_and_brackets(kino_load.title);
+   if (!*kino_load.title)
+      strlcpy(kino_load.title, content_name, sizeof(kino_load.title));
+
+   kino_load_tidy_title(kino_load.title, sizeof(kino_load.title));
+
+   style = menu_system_style_find(system_name);
+   strlcpy(kino_load.system, style ? style->name : system_name,
+         sizeof(kino_load.system));
+   strlcpy(kino_load.art_file, style ? style->art : "own",
+         sizeof(kino_load.art_file));
+   kino_load.color[0] = style ? style->color[0] : MENU_SYSTEM_STYLE_DEFAULT_R;
+   kino_load.color[1] = style ? style->color[1] : MENU_SYSTEM_STYLE_DEFAULT_G;
+   kino_load.color[2] = style ? style->color[2] : MENU_SYSTEM_STYLE_DEFAULT_B;
+
+   /* The cover the menu shows for this entry */
+   kino_load.cover_path[0] = '\0';
+   if (path_data)
+      strlcpy(kino_load.cover_path, *path_data->right_path
+            ? path_data->right_path : path_data->left_path,
+            sizeof(kino_load.cover_path));
+
+   kino_load.loaded = 0;
+   kino_load.out    = 0;
+   kino_load.frames = 0;
+   kino_load_textures();
+   kino_load.start  = cpu_features_get_time_usec();
+   kino_load.active = true;
+}
+#else
+bool gfx_widget_load_content_covering(void) { return false; }
+#endif
 
 /* Utilities */
 
@@ -612,6 +987,18 @@ bool gfx_widget_start_load_content_animation(void)
    if (!cmd)
       return false;
    resolved      = gfx_widget_start_load_content_animation_resolve(cmd);
+#if defined(HAVE_MENU) && defined(HAVE_OZONE)
+   if (resolved && menu_system_style_active())
+   {
+      /* From the menu only: a start from outside has the app's splash */
+      bool from_menu = (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE)
+         && task_content_is_loading();
+      if (from_menu)
+         kino_load_start(cmd->content_name, cmd->system_name);
+      free(cmd);
+      return true;
+   }
+#endif
    cmd->start    = true;
    cmd->resolved = resolved;
    /* The owner may free it from here on */
@@ -770,6 +1157,9 @@ static void gfx_widget_load_content_animation_iterate(void *user_data,
 
    gfx_widget_load_content_animation_apply_pending();
 
+#if defined(HAVE_MENU) && defined(HAVE_OZONE)
+   kino_load_iterate();
+#endif
    if (state->status == GFX_WIDGET_LOAD_CONTENT_BEGIN)
    {
       dispgfx_widget_t *p_dispwidget       = (dispgfx_widget_t*)user_data;
@@ -815,6 +1205,11 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
 {
    gfx_widget_load_content_animation_state_t *state = &p_w_load_content_animation_st;
 
+#if defined(HAVE_MENU) && defined(HAVE_OZONE)
+   if (kino_load.active)
+      kino_load_frame((video_frame_info_t*)data,
+            (dispgfx_widget_t*)user_data, state->p_disp);
+#endif
    if (state->status != GFX_WIDGET_LOAD_CONTENT_IDLE)
    {
       float bg_alpha;
@@ -1182,6 +1577,10 @@ static void gfx_widget_load_content_animation_context_reset(
 
    /* Reload icon texture */
    gfx_widget_load_content_animation_load_icon();
+#if defined(HAVE_MENU) && defined(HAVE_OZONE)
+   if (kino_load.active)
+      kino_load_textures();
+#endif
 }
 
 /* Widget context_destroy() */
@@ -1192,6 +1591,9 @@ static void gfx_widget_load_content_animation_context_destroy(void)
 
    gfx_surface_free(state->icon_texture);
    state->icon_texture = NULL;
+#if defined(HAVE_MENU) && defined(HAVE_OZONE)
+   kino_load_free_textures();
+#endif
 }
 
 /* Widget free() */
@@ -1206,6 +1608,9 @@ static void gfx_widget_load_content_animation_free(void)
       link                    = next;
    }
    gfx_widget_load_content_animation_reset();
+#if defined(HAVE_MENU) && defined(HAVE_OZONE)
+   kino_load_stop();
+#endif
 }
 
 static bool gfx_widget_load_content_animation_init(
@@ -1226,6 +1631,10 @@ static bool gfx_widget_load_content_animation_visible(void)
 {
    gfx_widget_load_content_animation_state_t *state =
       &p_w_load_content_animation_st;
+#if defined(HAVE_MENU) && defined(HAVE_OZONE)
+   if (kino_load.active)
+      return true;
+#endif
    return state->status != GFX_WIDGET_LOAD_CONTENT_IDLE;
 }
 

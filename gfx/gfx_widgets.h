@@ -168,6 +168,7 @@ void gfx_widgets_font_sync(gfx_widget_font_data_t *font_data);
 typedef struct
 {
    gfx_widget_font_data_t regular;
+   gfx_widget_font_data_t title;
    gfx_widget_font_data_t bold;
    gfx_widget_font_data_t msg_queue;
 } gfx_widget_fonts_t;
@@ -520,6 +521,8 @@ void gfx_widget_set_progress_message(
       const char *message, unsigned duration,
       unsigned priority, int8_t progress);
 bool gfx_widget_start_load_content_animation(void);
+/* The loading screen is still coming up: the load waits for it. */
+bool gfx_widget_load_content_covering(void);
 
 /* Percentage shown after the content name while the content is still
  * being read, or -1 for none. */
