@@ -601,11 +601,6 @@ static void runloop_core_dylib_close(dylib_t lib)
       }
    if (strstr(runloop_core_last_path, "flycast"))
       runloop_core_tainted = true;
-   /* Mupen64Plus-Next as well, also a build that takes its handler and
-    * its memory back itself: a Dreamcast game started next in the same
-    * process died with its first translated block (Xbox, 8 of 8). */
-   if (strstr(runloop_core_last_path, "mupen64plus"))
-      runloop_core_tainted = true;
    dylib_close(lib);
    if (gone_end)
    {
@@ -1425,14 +1420,11 @@ static dylib_t load_dynamic_core(const char *path, char *s,
    bool resolve_symlinks = load_dynamic_core_resolves_symlinks();
 
 #if defined(__WINRT__)
-   /* Mupen64Plus-Next after itself is loaded in-process: it starts
-    * again fine after its own unload. After any other core that left
-    * something behind it needs the fresh start too (N64 right after
-    * Dreamcast died with its first translated block). */
-   bool n64_again = strstr(path, "mupen64plus")
-      && strstr(runloop_core_last_path, "mupen64plus");
    strlcpy(runloop_core_last_path, path, sizeof(runloop_core_last_path));
-   if (runloop_core_tainted && !n64_again)
+   /* Mupen64Plus-Next is loaded in-process even then: it starts again
+    * fine after its own unload (handler and views are cleaned up), but
+    * an app started with -L on it died during GL init on the Xbox. */
+   if (runloop_core_tainted && !strstr(path, "mupen64plus"))
    {
       char args[PATH_MAX_LENGTH * 2 + 16];
       const char *content = path_get(RARCH_PATH_CONTENT);
