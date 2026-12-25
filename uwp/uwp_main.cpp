@@ -54,6 +54,10 @@
 #include "../frontend/frontend.h"
 #include "../input/input_keymaps.h"
 #include "../verbosity.h"
+#include "../command.h"
+#include "../runloop.h"
+#include "../tasks/task_content.h"
+#include <features/features_cpu.h>
 #include "../gfx/video_defines.h"
 #include "uwp_func.h"
 #include "uwp_async.h"
@@ -351,6 +355,28 @@ void App::Load(hstring const& entryPoint)
 }
 
 /* This method is called after the window becomes active. */
+/* Set while the system waits for this app before it suspends or ends it */
+static retro_atomic_int_t uwp_suspend_save;
+
+/* Main loop, between two frames */
+static void uwp_check_suspend_save(void)
+{
+   settings_t *settings;
+   retro_time_t start;
+   if (!retro_atomic_load_acquire_int(&uwp_suspend_save))
+      return;
+   settings = config_get_ptr();
+   start    = cpu_features_get_time_usec();
+   if (     settings && settings->bools.savestate_auto_save
+         && runloop_content_loaded() && !task_content_is_loading())
+   {
+      command_event_save_auto_state();
+      RARCH_LOG("[Resume] State for the suspend took %d ms.\n",
+            (int)((cpu_features_get_time_usec() - start) / 1000));
+   }
+   retro_atomic_store_release_int(&uwp_suspend_save, 0);
+}
+
 void App::Run()
 {
    bool x = false;
@@ -365,6 +391,7 @@ void App::Run()
       int ret;
       CoreWindow::GetForCurrentThread().Dispatcher().ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
 
+      uwp_check_suspend_save();
       ret = runloop_iterate();
 
       task_queue_check();
@@ -510,9 +537,12 @@ void App::OnSuspending(IInspectable const& sender, SuspendingEventArgs const& ar
     * be forced to exit. */
    SuspendingDeferral deferral = args.SuspendingOperation().GetDeferral();
 
+   retro_atomic_store_release_int(&uwp_suspend_save, 1);
    std::thread([deferral]()
          {
-         /* TODO: Maybe creating a save state here would be a good idea? */
+         /* The main loop writes the automatic state; at most 4 s of the 5 */
+         for (int i = 0; i < 400 && retro_atomic_load_acquire_int(&uwp_suspend_save); i++)
+            retro_sleep(10);
          settings_t* settings     = config_get_ptr();
          bool config_save_on_exit = settings->bools.config_save_on_exit;
 

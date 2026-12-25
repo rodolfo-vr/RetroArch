@@ -2986,6 +2986,16 @@ static bool playlist_entry_path_is_valid(const char *entry_path)
    return path_is_valid(entry_path);
 }
 
+#ifdef __WINRT__
+static char standalone_core[PATH_MAX_LENGTH];
+static char standalone_content[PATH_MAX_LENGTH];
+
+static void action_standalone_launch(void)
+{
+   uwp_launch_standalone(standalone_core, standalone_content);
+}
+#endif
+
 static int action_ok_playlist_entry_collection(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
@@ -3072,6 +3082,20 @@ static int action_ok_playlist_entry_collection(const char *path,
 #ifdef __WINRT__
    /* Xbox: GameCube / Dreamcast entries can run in the standalone
     * Dolphin / Flycast apps (pseudo core "<name>_standalone"). */
+   if (     entry->core_path
+         && strstr(entry->core_path, "_standalone_libretro.dll")
+         && gfx_widgets_ready())
+   {
+      strlcpy(standalone_core, entry->core_path, sizeof(standalone_core));
+      strlcpy(standalone_content, content_path, sizeof(standalone_content));
+      if (gfx_widget_start_launch_card(entry->label, entry->db_name,
+               action_standalone_launch))
+      {
+         if (playlist_initialized && tmp_playlist)
+            playlist_free(tmp_playlist);
+         return 0;
+      }
+   }
    if (     entry->core_path
          && uwp_launch_standalone(entry->core_path, content_path))
    {
