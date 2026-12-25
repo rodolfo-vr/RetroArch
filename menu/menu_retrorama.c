@@ -224,8 +224,14 @@ void menu_retrorama_render(void)
    if (!(runloop_get_flags() & RUNLOOP_FLAG_CORE_RUNNING))
       retrorama_challenge_order_cancel();
    /* Not over a game, and not when the app only comes back from one. */
-   rr_open(     (runloop_get_flags() & RUNLOOP_FLAG_CORE_RUNNING)
-             || retrorama_pick_skipped() ? RR_NONE : RR_PICK);
+   if (     !(runloop_get_flags() & RUNLOOP_FLAG_CORE_RUNNING)
+         && !retrorama_pick_skipped())
+   {
+      menu_title_render(true, false); /* first, or a frame shows the page without it */
+      rr_open(RR_PICK);
+   }
+   else
+      rr_open(RR_NONE);
 }
 
 static void rr_named(void *userdata, const char *line)
@@ -274,6 +280,7 @@ bool menu_retrorama_action(enum menu_action action, bool on_main)
       if (!on_main || action != MENU_ACTION_SEARCH || !retrorama_root(root, sizeof(root)))
          return false;
       rr_hurry = true; /* asked for in the menu: no title first */
+      menu_title_render(true, true);
       rr_open(RR_PICK);
       return true;
    }
