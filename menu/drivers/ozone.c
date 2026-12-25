@@ -623,6 +623,8 @@ struct ozone_handle
    char kino_art_shown[24];
    bool game_info;   /* the page about a game stands in for the full-screen thumbnails */
    bool game_info_left;   /* the cover is the left thumbnail */
+   bool kino_started;     /* the first page has been chosen */
+   bool kino_mixed;       /* a list with games of several systems: each row names its own */
 
    size_t categories_selection_ptr; /* active tab id  */
    size_t categories_active_idx_old;
@@ -3566,6 +3568,51 @@ static INLINE bool ozone_is_kino(const ozone_handle_t *ozone)
    return ozone->theme == &ozone_theme_kino;
 }
 
+/* A tab with a row of its own in the table: "@history" */
+static const menu_system_style_t *ozone_kino_tab(const ozone_handle_t *ozone, size_t tab)
+{
+   if (     ozone_is_kino(ozone) && tab <= ozone->system_tab_end
+         && ozone->tabs[tab] == OZONE_SYSTEM_TAB_HISTORY)
+      return menu_system_style_find("@history");
+   return NULL;
+}
+
+/* The system of a game as the value of its row */
+static void ozone_kino_system(const ozone_handle_t *ozone, const file_list_t *list,
+      size_t i, menu_entry_t *e)
+{
+   const struct playlist_entry *game = NULL;
+   const menu_system_style_t *style;
+   playlist_t *playlist;
+   if (     !ozone->kino_mixed || *e->value
+         || list->list[i].type != FILE_TYPE_RPL_ENTRY
+         || !(playlist = playlist_get_cached())
+         || list->list[i].entry_idx >= playlist_size(playlist))
+      return;
+   playlist_get_index(playlist, list->list[i].entry_idx, &game);
+   if (game && game->db_name && (style = menu_system_style_find(game->db_name)))
+      strlcpy(e->value, style->name, sizeof(e->value));
+}
+
+/* Main thread, when a list is new */
+static bool ozone_kino_is_mixed(playlist_t *playlist)
+{
+   size_t i, n       = playlist ? playlist_size(playlist) : 0;
+   const char *first = NULL;
+   for (i = 0; i < n; i++)
+   {
+      const struct playlist_entry *game = NULL;
+      playlist_get_index(playlist, i, &game);
+      if (!game || !game->db_name || !*game->db_name)
+         continue;
+      if (!first)
+         first = game->db_name;
+      else if (!string_is_equal(first, game->db_name))
+         return true;
+   }
+   return false;
+}
+
 /* A bar of light in the system's colour, with a bright edge on the left */
 static void ozone_draw_cursor_kino(
       ozone_handle_t *ozone,
@@ -3974,7 +4021,8 @@ OZONE_NOINLINE static void ozone_draw_sidebar(
       if (!ozone->sidebar_collapsed)
       {
          enum msg_hash_enums value_idx  = ozone_system_tabs_value[ozone->tabs[i]];
-         const char *title              = msg_hash_to_str(value_idx);
+         const menu_system_style_t *own = ozone_kino_tab(ozone, i);
+         const char *title              = own ? own->name : msg_hash_to_str(value_idx);
          uint32_t text_color            = 0;
          float    text_color_hp[4]      = {0.0f, 0.0f, 0.0f, 0.0f};
          /* Available pixel width for the ticker.  scale_factor
@@ -5084,6 +5132,7 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
                       | MENU_ENTRY_FLAG_VALUE_ENABLED
                       | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
       menu_entry_get(&e->entry, 0, i, (void*)src, true);
+      ozone_kino_system(ozone, src, i, &e->entry);
    }
 
    ozone->entries_old_size = j;
@@ -6617,6 +6666,7 @@ border_iterate:
                       | MENU_ENTRY_FLAG_VALUE_ENABLED
                       | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
          menu_entry_get(entry, 0, (unsigned)i, selection_buf, true);
+         ozone_kino_system(ozone, selection_buf, i, entry);
          e = entry;
       }
 
@@ -6687,8 +6737,23 @@ border_iterate:
 
       if (texture)
       {
+         /* Games of several systems in a list from the sidebar: that of the game */
+         if (     ozone->kino_mixed && e->type == FILE_TYPE_RPL_ENTRY
+               && ozone->categories_selection_ptr > ozone->system_tab_end)
+         {
+            const struct playlist_entry *game = NULL;
+            ozone_node_t *db_node             = NULL;
+            playlist_t *playlist              = playlist_get_cached();
+
+            if (playlist && e->entry_idx < playlist_size(playlist))
+               playlist_get_index(playlist, e->entry_idx, &game);
+            if (     game && game->db_name && *game->db_name
+                  && (db_node = RHMAP_GET_STR(ozone->playlist_db_node_map, game->db_name))
+                  && GFX_SURFACE_HANDLE(db_node->icon))
+               texture = GFX_SURFACE_HANDLE(db_node->icon);
+         }
          /* Console specific icons */
-         if (     e->type == FILE_TYPE_RPL_ENTRY
+         else if (e->type == FILE_TYPE_RPL_ENTRY
                && ozone->categories_selection_ptr > ozone->system_tab_end)
          {
             /* The horizontal list is a snapshot; the selection can
@@ -10982,6 +11047,27 @@ static void ozone_game_info_render(ozone_handle_t *ozone)
       ozone->game_info = false;
 }
 
+/* Main thread, once: the menu opens with the games played last, if the table
+ * names that tab ("@history") and there are any */
+static void ozone_kino_start(ozone_handle_t *ozone)
+{
+   size_t i;
+   if (ozone->kino_started || !ozone_is_kino(ozone))
+      return;
+   ozone->kino_started = true;
+   if (     ozone->depth != 1 || ozone->categories_selection_ptr != 0
+         || (ozone->flags & OZONE_FLAG_LIBRETRO_RUNNING)
+         || !g_defaults.content_history
+         || !playlist_size(g_defaults.content_history))
+      return;
+   for (i = 1; i <= ozone->system_tab_end; i++)
+      if (ozone_kino_tab(ozone, i))
+      {
+         ozone_sidebar_goto(ozone, i);
+         return;
+      }
+}
+
 /* Main thread, each frame: which system is looked at, and its picture.
  * The frame fades the old picture out; then it is replaced here. */
 static void ozone_kino_render(ozone_handle_t *ozone)
@@ -10998,6 +11084,8 @@ static void ozone_kino_render(ozone_handle_t *ozone)
                < ozone->horizontal_list.size)
       style = menu_system_style_find(ozone->horizontal_list.list[
             ozone->categories_selection_ptr - ozone->system_tab_end - 1].path);
+   else
+      style = ozone_kino_tab(ozone, ozone->categories_selection_ptr);
 
    ozone->kino_target[0] = style ? style->color[0] : MENU_SYSTEM_STYLE_DEFAULT_R;
    ozone->kino_target[1] = style ? style->color[1] : MENU_SYSTEM_STYLE_DEFAULT_G;
@@ -12018,6 +12106,7 @@ static void ozone_render(void *data,
 
    ozone->cursor_fade_started = false;
    GFX_ANIMATION_CLEAR_ACTIVE(p_anim);
+   ozone_kino_start(ozone);
    ozone_kino_render(ozone);
    ozone_game_info_render(ozone);
 #ifdef HAVE_CHEEVOS
@@ -13892,6 +13981,12 @@ static void ozone_set_header(ozone_handle_t *ozone)
          if (app)
             strlcpy(ozone->title, app->name, sizeof(ozone->title));
       }
+      else if (ozone->depth == 1)
+      {
+         const menu_system_style_t *own = ozone_kino_tab(ozone, ozone->categories_selection_ptr);
+         if (own)
+            strlcpy(ozone->title, own->name, sizeof(ozone->title));
+      }
    }
    else if (ozone->categories_selection_ptr - ozone->system_tab_end - 1
          < ozone->horizontal_list.size)
@@ -14273,6 +14368,8 @@ static void ozone_populate_entries(
       ozone->flags |=  OZONE_FLAG_IS_PLAYLIST;
    else
       ozone->flags &= ~OZONE_FLAG_IS_PLAYLIST;
+   ozone->kino_mixed = ozone_is_kino(ozone) && (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+         && ozone_kino_is_mixed(playlist_get_cached());
 
    if (     !(ozone->flags & OZONE_FLAG_IS_PLAYLIST)
          && string_is_equal(label, MENU_ENUM_LABEL_PLAYLISTS_TAB_STR))
