@@ -527,7 +527,7 @@ bool gfx_widget_load_content_covering(void);
 void gfx_widget_load_content_main_step(void);
 /* The loading screen for a game that another app runs: comes up, then
  * calls @launch. False when it is not in use; nothing is called then. */
-bool gfx_widget_start_launch_card(const char *label, const char *db_name,
+bool gfx_widget_start_launch_card(const char *label, const char *db_name, const char *content,
       void (*launch)(void));
 
 /* Percentage shown after the content name while the content is still

@@ -3109,7 +3109,7 @@ static int action_ok_playlist_entry_collection(const char *path,
    {
       action_standalone_keep(entry, content_path);
       if (     !gfx_widgets_ready()
-            || !gfx_widget_start_launch_card(entry->label, entry->db_name,
+            || !gfx_widget_start_launch_card(entry->label, entry->db_name, content_path,
                   action_standalone_launch))
          action_standalone_launch();
       if (playlist_initialized && tmp_playlist)

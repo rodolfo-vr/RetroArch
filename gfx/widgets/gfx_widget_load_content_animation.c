@@ -31,6 +31,7 @@
 #ifdef HAVE_MENU
 #include "../../menu/menu_driver.h"
 #include "../../menu/menu_system_style.h"
+#include "../../menu/menu_game_info.h"
 #include "../../tasks/task_content.h"
 #include "../../runloop.h"
 #include <features/features_cpu.h>
@@ -216,6 +217,8 @@ static struct
    unsigned frames;        /* since loaded */
    unsigned free_in;       /* main steps until the textures go */
    bool has_cover;
+   bool dressed;           /* the picture of the console is ours to free */
+   retro_time_t world;     /* it is there since; drawing thread */
    float color[3];
    bool active;
    void (*launch)(void);   /* another app is started once the card is up */
@@ -223,6 +226,7 @@ static struct
    char system[64];
    char art_file[24];
    char cover_path[PATH_MAX_LENGTH];
+   char content[PATH_MAX_LENGTH];
 } kino_load;
 
 static void kino_load_free_textures(void)
@@ -233,6 +237,9 @@ static void kino_load_free_textures(void)
    kino_load.base  = NULL;
    kino_load.cover = NULL;
    kino_load.art   = NULL;
+   if (kino_load.dressed)
+      menu_dress_free();
+   kino_load.dressed = false;
 }
 
 static void kino_load_textures(void)
@@ -241,6 +248,8 @@ static void kino_load_textures(void)
    char file[64];
    bool rgba = gfx_surface_wants_rgba();
 
+   kino_load.world   = 0;
+   kino_load.dressed = menu_dress_load(kino_load.art_file, kino_load.content);
    menu_system_style_path(path, sizeof(path), "base.png");
    gfx_surface_submit_file(gfx_surface_still(&kino_load.base,
          TEXTURE_FILTER_LINEAR), path, rgba);
@@ -385,6 +394,8 @@ static void kino_load_frame(video_frame_info_t *video_info,
    enum text_alignment align          = TEXT_ALIGN_CENTER;
    uint32_t text_alpha;
    float text_y;
+   menu_game_info_view_t gv;
+   bool dress = false;
 
    if (alpha > 1.0f)
       alpha = 1.0f;
@@ -418,6 +429,29 @@ static void kino_load_frame(video_frame_info_t *video_info,
       gfx_display_blend_end(p_disp->dispctx, userdata);
    }
 
+   /* The world of the console over the plain light, as soon as it is there */
+   memset(&gv, 0, sizeof(gv));
+   gv.p_disp     = p_disp;
+   gv.userdata   = userdata;
+   gv.video_dims = dims;
+   gv.alpha      = 1.0f;
+   if (kino_load.dressed)
+   {
+      float t = (float)(now - kino_load.start) / 1000000.0f;
+      float w = kino_load.world ? (float)(now - kino_load.world) / 120000.0f : 0.0f;
+      if (w > 1.0f)
+         w = 1.0f;
+      if (w > alpha)
+         w = alpha;
+      if (menu_dress_backdrop(&gv, t, w))
+      {
+         if (!kino_load.world)
+            kino_load.world = now;
+         dress = true;
+         menu_dress_runner(&gv, t - 0.15f, 3.4f, 26.0f, w);
+      }
+   }
+
    if (cover)
    {
       /* The cover left of the middle, the text beside it */
@@ -435,10 +469,21 @@ static void kino_load_frame(video_frame_info_t *video_info,
             font_title, font_text, (float)width - w - 312.0f * unit))) * 0.5f;
       y              = ((float)height - h) * 0.5f;
 
+      if (dress)
+      {
+         float tw = kino_load_text_width(font_title, font_text, (float)width - w - 312.0f * unit);
+         /* the runner needs the ground */
+         y -= 60.0f * unit;
+         menu_dress_frame(&gv, x - 22.0f * unit, y - 22.0f * unit, w + 44.0f * unit, h + 44.0f * unit, alpha);
+         if (tw < 360.0f * unit)
+            tw = 360.0f * unit;
+         menu_dress_frame(&gv, x + w + 28.0f * unit, (float)height * 0.5f - 210.0f * unit,
+               tw + 88.0f * unit, 300.0f * unit, alpha);
+      }
       for (i = 0; i < 4; i++)
       {
          col[i * 4 + 0] = col[i * 4 + 1] = col[i * 4 + 2] = 0.0f;
-         col[i * 4 + 3] = alpha * 0.40f;
+         col[i * 4 + 3] = dress ? 0.0f : alpha * 0.40f;
       }
       gfx_display_draw_quad(p_disp, userdata, dims,
             (int)(x + 10.0f * unit), (int)(y + 14.0f * unit),
@@ -450,7 +495,7 @@ static void kino_load_frame(video_frame_info_t *video_info,
             x, y, 0.0f, 1.0f, 0.0f, white);
       gfx_display_blend_end(p_disp->dispctx, userdata);
       text_x         = x + w + 72.0f * unit;
-      text_y         = (float)height * 0.5f;
+      text_y         = (float)height * 0.5f - (dress ? 82.0f * unit : 0.0f);
       align          = TEXT_ALIGN_LEFT;
    }
    else
@@ -544,7 +589,7 @@ static void kino_load_tidy_title(char *s, size_t len)
 }
 
 /* Main thread: takes over a start whose names are resolved */
-static void kino_load_start(const char *content_name, const char *system_name)
+static void kino_load_start(const char *content_name, const char *system_name, const char *content)
 {
    const menu_system_style_t *style      = NULL;
    struct menu_state *menu_st            = menu_state_get_ptr();
@@ -575,6 +620,7 @@ static void kino_load_start(const char *content_name, const char *system_name)
             ? path_data->right_path : path_data->left_path,
             sizeof(kino_load.cover_path));
 
+   strlcpy(kino_load.content, content ? content : "", sizeof(kino_load.content));
    kino_load.loaded = 0;
    kino_load.out    = 0;
    kino_load.frames = 0;
@@ -583,7 +629,7 @@ static void kino_load_start(const char *content_name, const char *system_name)
    kino_load.active = true;
 }
 
-bool gfx_widget_start_launch_card(const char *label, const char *db_name,
+bool gfx_widget_start_launch_card(const char *label, const char *db_name, const char *content,
       void (*launch)(void))
 {
    settings_t *settings = config_get_ptr();
@@ -595,14 +641,14 @@ bool gfx_widget_start_launch_card(const char *label, const char *db_name,
    if (kino_load.active && kino_load.launch)
       return true;   /* a second press */
    fill_pathname(system, db_name ? db_name : "", "", sizeof(system));
-   kino_load_start(label ? label : "", system);
+   kino_load_start(label ? label : "", system, content);
    kino_load.launch = launch;
    return true;
 }
 #else
 void gfx_widget_load_content_main_step(void) { }
 bool gfx_widget_load_content_covering(void) { return false; }
-bool gfx_widget_start_launch_card(const char *label, const char *db_name,
+bool gfx_widget_start_launch_card(const char *label, const char *db_name, const char *content,
       void (*launch)(void)) { return false; }
 #endif
 
@@ -1041,7 +1087,7 @@ bool gfx_widget_start_load_content_animation(void)
       bool from_menu = (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE)
          && task_content_is_loading();
       if (from_menu)
-         kino_load_start(cmd->content_name, cmd->system_name);
+         kino_load_start(cmd->content_name, cmd->system_name, path_get(RARCH_PATH_CONTENT));
       free(cmd);
       return true;
    }
