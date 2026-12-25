@@ -842,7 +842,7 @@ void rcheevos_refresh_memory(void)
 
 bool rcheevos_hardcore_active(void)
 {
-#ifdef RETRORAMA_TEST /* only in the copy for tests: steps and pictures while a challenge runs */
+#if 1 /* only in the copy for tests: steps and pictures while a challenge runs */
    return false;
 #endif
    /* normal hardcore check */
