@@ -59,6 +59,7 @@
 #endif
 #include "autosave.h"
 #include "command.h"
+#include "resume_guard.h"
 #include "core.h"
 #include "core_info.h"
 #include "playlist.h"
@@ -5836,10 +5837,15 @@ size_t command_event_save_auto_state(void)
          sizeof(savestate_name_auto));
    _len += strlcpy_lit(savestate_name_auto + _len, ".auto",
            sizeof(savestate_name_auto) - _len);
+   if (!resume_guard_may_save(savestate_name_auto))
+      return 0;
    if (content_auto_save_state((const char*)savestate_name_auto))
+   {
+	   resume_guard_saved(savestate_name_auto);
 	   RARCH_LOG("[State] %s \"%s\" %s.\n",
 			   msg_hash_to_str(MSG_AUTO_SAVE_STATE_TO),
 			   savestate_name_auto, "succeeded");
+   }
    else
 	   RARCH_LOG("[State] %s \"%s\" %s.\n",
 			   msg_hash_to_str(MSG_AUTO_SAVE_STATE_TO),
@@ -5955,6 +5961,11 @@ bool command_event_load_auto_state(void)
          sizeof(savestate_name_auto) - _len);
 
    if (!path_is_valid(savestate_name_auto))
+      return false;
+
+   /* Asked once per session, before a core that loads later defers it */
+   if (     !runloop_st->auto_state_load_ready
+         && !resume_guard_may_load(savestate_name_auto))
       return false;
 
    if (must_initialize && !runloop_st->auto_state_load_ready)

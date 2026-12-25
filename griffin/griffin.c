@@ -1530,6 +1530,7 @@ RETROARCH
 #include "../runahead.c"
 #endif
 #include "../command.c"
+#include "../resume_guard.c"
 #if defined(HAVE_MCP) && defined(HAVE_NETWORK_CMD) && defined(HAVE_COMMAND)
 #include "../network/mcp_server.c"
 #endif

@@ -523,6 +523,10 @@ void gfx_widget_set_progress_message(
 bool gfx_widget_start_load_content_animation(void);
 /* The loading screen is still coming up: the load waits for it. */
 bool gfx_widget_load_content_covering(void);
+/* The loading screen for a game that another app runs: comes up, then
+ * calls @launch. False when it is not in use; nothing is called then. */
+bool gfx_widget_start_launch_card(const char *label, const char *db_name,
+      void (*launch)(void));
 
 /* Percentage shown after the content name while the content is still
  * being read, or -1 for none. */

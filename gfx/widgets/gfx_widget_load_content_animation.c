@@ -201,6 +201,8 @@ static gfx_widget_load_content_animation_state_t p_w_load_content_animation_st =
 #define KINO_LOAD_FADE_OUT_US  380000
 #define KINO_LOAD_AFTER_US     500000
 #define KINO_LOAD_AFTER_FRAMES 12
+#define KINO_LAUNCH_US         480000
+#define KINO_LAUNCH_HOLD_US    4000000
 
 static struct
 {
@@ -213,6 +215,7 @@ static struct
    unsigned frames;        /* since loaded */
    float color[3];
    bool active;
+   void (*launch)(void);   /* another app is started once the card is up */
    char title[256];
    char system[64];
    char art_file[24];
@@ -251,6 +254,7 @@ static void kino_load_textures(void)
 static void kino_load_stop(void)
 {
    kino_load.active = false;
+   kino_load.launch = NULL;
    kino_load_free_textures();
 }
 
@@ -268,6 +272,18 @@ static void kino_load_iterate(void)
    if (!kino_load.active)
       return;
    now = cpu_features_get_time_usec();
+   if (kino_load.launch)
+   {
+      /* The other app comes up over this one: keep the card until then */
+      if (now - kino_load.start >= KINO_LAUNCH_US)
+      {
+         void (*launch)(void) = kino_load.launch;
+         kino_load.launch     = NULL;
+         kino_load.loaded     = now + KINO_LAUNCH_HOLD_US;
+         launch();
+      }
+      return;
+   }
    if (!kino_load.loaded)
    {
       if (!task_content_is_loading())
@@ -555,8 +571,27 @@ static void kino_load_start(const char *content_name, const char *system_name)
    kino_load.start  = cpu_features_get_time_usec();
    kino_load.active = true;
 }
+
+bool gfx_widget_start_launch_card(const char *label, const char *db_name,
+      void (*launch)(void))
+{
+   settings_t *settings = config_get_ptr();
+   char system[NAME_MAX_LENGTH];
+   if (     !menu_system_style_active()
+         || !gfx_widgets_ready()
+         || !settings->bools.menu_show_load_content_animation)
+      return false;
+   if (kino_load.active && kino_load.launch)
+      return true;   /* a second press */
+   fill_pathname(system, db_name ? db_name : "", "", sizeof(system));
+   kino_load_start(label ? label : "", system);
+   kino_load.launch = launch;
+   return true;
+}
 #else
 bool gfx_widget_load_content_covering(void) { return false; }
+bool gfx_widget_start_launch_card(const char *label, const char *db_name,
+      void (*launch)(void)) { return false; }
 #endif
 
 /* Utilities */

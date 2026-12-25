@@ -129,6 +129,7 @@ bool android_get_vfs_authorized_locations(
 
 #include "runtime_file.h"
 #include "runloop.h"
+#include "resume_guard.h"
 #include "camera/camera_driver.h"
 #include "location_driver.h"
 #include "record/record_driver.h"
@@ -6423,6 +6424,7 @@ static bool event_init_content(
       if (!(input_st->bsv_movie_state.flags & (BSV_FLAG_MOVIE_START_RECORDING | BSV_FLAG_MOVIE_START_PLAYBACK)))
 #endif
       {
+         resume_guard_begin();
          if (     runloop_st->entry_state_slot < 0
                && settings->bools.savestate_auto_load)
             command_event_load_auto_state();
@@ -10492,6 +10494,7 @@ int runloop_iterate(void)
       else
 #endif
          frame_advanced = core_run();
+         resume_guard_frame();
    }
 
    runloop_load_deferred_auto_state();
