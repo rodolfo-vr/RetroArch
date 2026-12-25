@@ -70,10 +70,20 @@ bool menu_title_draw(const menu_game_info_view_t *v, float *cards);
 bool menu_dress_load(const char *art, const char *content);
 void menu_dress_free(void);
 /* Drawing thread. Of the view only the display, the size and the matrix are used. false: not there (yet) */
-bool menu_dress_backdrop(const menu_game_info_view_t *v, float t, float alpha);
+bool menu_dress_backdrop(const menu_game_info_view_t *v, float alpha);
 void menu_dress_runner(const menu_game_info_view_t *v, float t, float cross, float up, float alpha);
 bool menu_dress_frame(const menu_game_info_view_t *v, float x, float y, float w, float h, float alpha);
 uint32_t menu_dress_accent(void);
+
+/* The menu over a game. Main thread, each frame: is it up over @content? Off frees everything. */
+void menu_rest_render(bool on, const char *core, const char *content);
+/* Main thread. The picture name of the console it runs on, "" when there is no such page. */
+const char *menu_rest_art(void);
+/* Drawing thread. */
+bool menu_rest_ready(void);
+/* The world, a frame around the list at @x .. @h, and @side: what stands beside it. */
+void menu_rest_draw(const menu_game_info_view_t *v, float x, float y, float w, float h,
+      bool side);
 
 RETRO_END_DECLS
 

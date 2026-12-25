@@ -108,6 +108,15 @@ void menu_system_style_load(void)
    free(buf);
 }
 
+const menu_system_style_t *menu_system_style_by_art(const char *art)
+{
+   unsigned i;
+   for (i = 0; i < menu_system_styles_num; i++)
+      if (*art && string_is_equal(menu_system_styles[i].art, art))
+         return &menu_system_styles[i];
+   return NULL;
+}
+
 const menu_system_style_t *menu_system_style_find(const char *playlist)
 {
    char name[NAME_MAX_LENGTH];

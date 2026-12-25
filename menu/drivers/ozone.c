@@ -44,6 +44,8 @@
 #include "ozone_color_themes.h"
 #include "../menu_system_style.h"
 #include "../menu_game_info.h"
+#include "../../paths.h"
+#include <playlists/label_sanitization.h>
 #ifdef HAVE_CHEEVOS
 #include "../menu_retrorama.h"
 #endif
@@ -624,6 +626,7 @@ struct ozone_handle
    bool game_info;   /* the page about a game stands in for the full-screen thumbnails */
    bool game_info_left;   /* the cover is the left thumbnail */
    bool kino_started;     /* the first page has been chosen */
+   bool kino_rest;        /* drawing thread: over a game, in the dress of its console */
    bool kino_mixed;       /* a list with games of several systems: each row names its own */
 
    size_t categories_selection_ptr; /* active tab id  */
@@ -6381,6 +6384,15 @@ compute_sublabel:
    }
 }
 
+/* What the list leaves free on the right: the pictures, or what stands beside a resting game */
+static unsigned ozone_kino_side(const ozone_handle_t *ozone, unsigned video_width)
+{
+   unsigned bar = (unsigned)ozone->animations.thumbnail_bar_position;
+   if (ozone->kino_rest && bar < video_width * 36 / 100)
+      return video_width * 36 / 100;
+   return bar;
+}
+
 static void ozone_draw_entries(
       ozone_handle_t *ozone,
       const uintptr_t *icons_tex,
@@ -6435,7 +6447,7 @@ static void ozone_draw_entries(
          - (unsigned)ozone->dimensions_sidebar_width
          - ozone->sidebar_offset
          - entry_padding * 2
-         - ozone->animations.thumbnail_bar_position;
+         - ozone_kino_side(ozone, video_width);
    unsigned button_height            = ozone->dimensions.entry_height; /* height of the button (entry minus sublabel) */
    unsigned selection_height         = button_height;
    float invert                      = (ozone->flags & OZONE_FLAG_FADE_DIRECTION) ? -1 : 1;
@@ -11086,6 +11098,8 @@ static void ozone_kino_render(ozone_handle_t *ozone)
             ozone->categories_selection_ptr - ozone->system_tab_end - 1].path);
    else
       style = ozone_kino_tab(ozone, ozone->categories_selection_ptr);
+   if (*menu_rest_art())
+      style = menu_system_style_by_art(menu_rest_art());
 
    ozone->kino_target[0] = style ? style->color[0] : MENU_SYSTEM_STYLE_DEFAULT_R;
    ozone->kino_target[1] = style ? style->color[1] : MENU_SYSTEM_STYLE_DEFAULT_G;
@@ -12107,6 +12121,10 @@ static void ozone_render(void *data,
    ozone->cursor_fade_started = false;
    GFX_ANIMATION_CLEAR_ACTIVE(p_anim);
    ozone_kino_start(ozone);
+   menu_rest_render(ozone_is_kino(ozone)
+         && (ozone->flags & OZONE_FLAG_LIBRETRO_RUNNING)
+         && ozone->sidebar_offset + ozone->dimensions_sidebar_width < 0.5f,
+         path_get(RARCH_PATH_CORE), path_get(RARCH_PATH_CONTENT));
    ozone_kino_render(ozone);
    ozone_game_info_render(ozone);
 #ifdef HAVE_CHEEVOS
@@ -13581,9 +13599,39 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
       /* the picture needs the matrix the lists get below */
       if (dispctx && !dispctx->handles_transform)
          gfx_display_rotate_z(p_disp, &mymat, 1.0f, 0.0f, userdata);
-      ozone_kino_frame(ozone, p_disp, userdata,
-            VIDEO_SCALE_PACK(video_width, video_height),
-            libretro_running, menu_framebuffer_opacity, &mymat);
+      ozone->kino_rest = libretro_running
+            && ozone->sidebar_offset + ozone->dimensions_sidebar_width < 0.5f
+            && menu_rest_ready();
+      if (ozone->kino_rest)
+      {
+         menu_game_info_view_t v;
+         float pad  = (float)ozone_get_entries_padding(ozone);
+         float s    = (float)video_height / 1080.0f;
+         float dark[16];
+         int i;
+         memset(&v, 0, sizeof(v));
+         v.p_disp     = p_disp;
+         v.userdata   = userdata;
+         v.video_dims = VIDEO_SCALE_PACK(video_width, video_height);
+         v.matrix     = &mymat;
+         v.alpha      = ozone->animations.alpha;
+         menu_rest_draw(&v, pad - 40.0f * s, (float)ozone->dimensions.header_height - 4.0f * s,
+               (float)video_width - pad * 2.0f - (float)ozone_kino_side(ozone, video_width) + 80.0f * s,
+               (float)(video_height - ozone->dimensions.header_height - ozone->dimensions.footer_height) - 2.0f * s,
+               ozone->animations.thumbnail_bar_position < 1.0f);
+         /* header and footer stay readable over any world */
+         for (i = 0; i < 16; i++)
+            dark[i] = (i & 3) == 3 ? 0.62f * ozone->animations.alpha : 0.03f;
+         gfx_display_draw_quad(p_disp, userdata, v.video_dims, 0, 0,
+               VIDEO_SCALE_PACK(video_width, ozone->dimensions.header_height), v.video_dims, dark, NULL);
+         gfx_display_draw_quad(p_disp, userdata, v.video_dims, 0,
+               video_height - ozone->dimensions.footer_height,
+               VIDEO_SCALE_PACK(video_width, ozone->dimensions.footer_height), v.video_dims, dark, NULL);
+      }
+      else
+         ozone_kino_frame(ozone, p_disp, userdata,
+               VIDEO_SCALE_PACK(video_width, video_height),
+               libretro_running, menu_framebuffer_opacity, &mymat);
    }
    else
    {
@@ -13667,14 +13715,16 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
             userdata,
             VIDEO_SCALE_PACK(video_width, video_height),
             ozone->sidebar_offset + (unsigned)ozone->dimensions_sidebar_width,
-            ozone->dimensions.header_height + ozone->dimensions.spacer_1px,
+            ozone->dimensions.header_height + ozone->dimensions.spacer_1px
+                  + (ozone->kino_rest ? video_height * 14 / 1080 : 0),
             VIDEO_SCALE_PACK(video_width
                   - (unsigned)ozone->dimensions_sidebar_width
                   + (-ozone->sidebar_offset),
                   video_height
                   - ozone->dimensions.header_height
                   - ozone->dimensions.footer_height
-                  - ozone->dimensions.spacer_1px));
+                  - ozone->dimensions.spacer_1px
+                  - (ozone->kino_rest ? video_height * 34 / 1080 : 0)));
 
    /* Current list */
    ozone_draw_entries(ozone, icons_tex,
@@ -13980,6 +14030,16 @@ static void ozone_set_header(ozone_handle_t *ozone)
          const menu_system_style_t *app = menu_system_style_find("@app");
          if (app)
             strlcpy(ozone->title, app->name, sizeof(ozone->title));
+      }
+      /* a game's name without (U) [!] */
+      else if (     ozone->theme == &ozone_theme_kino
+            && (ozone->flags2 & OZONE_FLAG2_IS_QUICK_MENU))
+      {
+         char tidy[sizeof(ozone->title)];
+         strlcpy(tidy, ozone->title, sizeof(tidy));
+         label_remove_parens_and_brackets(tidy);
+         if (*tidy)
+            strlcpy(ozone->title, tidy, sizeof(ozone->title));
       }
       else if (ozone->depth == 1)
       {

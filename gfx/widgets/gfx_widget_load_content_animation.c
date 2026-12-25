@@ -285,6 +285,10 @@ bool gfx_widget_load_content_covering(void)
 void gfx_widget_load_content_main_step(void)
 {
    retro_time_t now;
+   /* The menu is gone: so is what it drew over the game */
+   menu_game_info_tick();
+   if (!(menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE))
+      menu_rest_render(false, NULL, NULL);
    if (!kino_load.active)
    {
       if (kino_load.free_in && !--kino_load.free_in)
@@ -443,7 +447,7 @@ static void kino_load_frame(video_frame_info_t *video_info,
          w = 1.0f;
       if (w > alpha)
          w = alpha;
-      if (menu_dress_backdrop(&gv, t, w))
+      if (menu_dress_backdrop(&gv, w))
       {
          if (!kino_load.world)
             kino_load.world = now;
