@@ -73,6 +73,11 @@ typedef struct
    unsigned from, next; /* XP of this level and the next, 0: there is none */
 } retrorama_profile_t;
 
+/* Titles: what somebody has done across several games */
+#define RETRORAMA_TITLES 12
+typedef struct { char badge[24]; char name[48]; char text[96]; unsigned xp; bool done; } retrorama_title_t;
+unsigned retrorama_titles(const char *profile, retrorama_title_t *t, unsigned max);
+
 bool retrorama_path(char *s, size_t len, const char *dir, const char *file);
 unsigned retrorama_ranks(retrorama_rank_t *r, unsigned max);
 unsigned retrorama_profile_list(retrorama_profile_t *p, unsigned max);

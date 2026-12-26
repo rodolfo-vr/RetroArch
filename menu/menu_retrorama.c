@@ -29,6 +29,7 @@
 #define RR_GOALS 8
 #define RR_CHALLENGES 4
 #define RR_TEX 128
+#define RR_TITLE_ROW 6
 
 enum rr_page { RR_NONE = 0, RR_PICK, RR_PROFILE };
 
@@ -45,6 +46,8 @@ typedef struct
    retrorama_profile_t me;
    retrorama_rank_t rank[RETRORAMA_RANKS];
    int num_ranks;
+   retrorama_title_t t[RETRORAMA_TITLES]; /* of the one whose page it is */
+   int num_titles, title;
 } rr_page_t;
 
 typedef struct
@@ -164,6 +167,13 @@ static void rr_publish(void)
       {
          char name[32];
          snprintf(name, sizeof(name), "r%d", i);
+         rr_tex_want(name);
+      }
+   if (rr_p.page == RR_PROFILE)
+      for (i = 0; i < rr_p.num_titles; i++)
+      {
+         char name[32];
+         snprintf(name, sizeof(name), "%s%s", rr_p.t[i].badge, rr_p.t[i].done ? "" : "_lock");
          rr_tex_want(name);
       }
    rr_page_slot[slot] = rr_p;
@@ -305,6 +315,14 @@ bool menu_retrorama_action(enum menu_action action, bool on_main)
       }
       else if (action == MENU_ACTION_SCAN)
          rr_ask_name("Name", p->name);
+      else if (action == MENU_ACTION_RIGHT && rr_p.title < rr_p.num_titles - 1)
+         rr_p.title++;
+      else if (action == MENU_ACTION_LEFT && rr_p.title > 0)
+         rr_p.title--;
+      else if (action == MENU_ACTION_DOWN && rr_p.title + RR_TITLE_ROW < rr_p.num_titles)
+         rr_p.title += RR_TITLE_ROW;
+      else if (action == MENU_ACTION_UP && rr_p.title >= RR_TITLE_ROW)
+         rr_p.title -= RR_TITLE_ROW;
       else
          return true;
       rr_publish();
@@ -338,7 +356,9 @@ bool menu_retrorama_action(enum menu_action action, bool on_main)
       case MENU_ACTION_SEARCH:
          if (!p)
             return true;
-         rr_p.page = RR_PROFILE;
+         rr_p.page       = RR_PROFILE;
+         rr_p.title      = 0;
+         rr_p.num_titles = (int)retrorama_titles(p->id, rr_p.t, RETRORAMA_TITLES);
          break;
       default:
          return true;
@@ -739,6 +759,29 @@ static void rr_draw_profile(const menu_retrorama_view_t *v, const rr_page_t *p)
    {
       snprintf(b, sizeof(b), "noch %u bis %s", q->next - q->xp, p->rank[q->level + 1].name);
       rr_text(v, v->font_small, b, x + (int)(760 * s), y, 0xB9B4C8, 1.0f, 2);
+   }
+   if (p->num_titles)
+   {
+      int tx = (int)(1190 * s), got = 0;
+      const retrorama_title_t *t = &p->t[p->title];
+      for (i = 0; i < p->num_titles; i++)
+      {
+         int a  = (int)(84 * s);
+         int cx = tx + (int)((i % RR_TITLE_ROW) * 114 * s), cy = (int)((146 + (i / RR_TITLE_ROW) * 94) * s);
+         got   += p->t[i].done ? 1 : 0;
+         if (i == p->title)
+         {
+            rr_quad(v, cx - (int)(4 * s), cy - (int)(4 * s), a + (int)(8 * s), a + (int)(8 * s), 0xFFFFFF, 0.14f);
+            rr_edge(v, cx - (int)(4 * s), cy - (int)(4 * s), a + (int)(8 * s), a + (int)(8 * s), (int)(3 * s), 0xC3AEF0, 1.0f);
+         }
+         snprintf(b, sizeof(b), "%s%s", p->t[i].badge, p->t[i].done ? "" : "_lock");
+         rr_pic(v, b, cx, cy, a, 1.0f);
+      }
+      snprintf(b, sizeof(b), "TITEL  %d / %d", got, p->num_titles);
+      rr_text(v, v->font_small, b, tx, (int)(112 * s), 0xD9C9FF, 1.0f, 0);
+      snprintf(b, sizeof(b), "%s, %u XP", t->name, t->xp);
+      rr_text(v, v->font_small, b, tx, (int)(336 * s), 0xFFFFFF, t->done ? 1.0f : 0.8f, 0);
+      rr_text(v, v->font_small, t->text, tx, (int)(336 * s) + v->font_small->line_height, 0xB9B4C8, 1.0f, 0);
    }
    for (i = 0; i < p->num_ranks; i++)
    {
