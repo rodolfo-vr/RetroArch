@@ -402,6 +402,8 @@ void menu_goals_select(const char *db_name, const char *stem, const char *path,
    char *copy, *line, *next;
    bool mine = false;
 
+   if (!db_name) /* a game that was not started from a list has none */
+      db_name = "";
    snprintf(key, sizeof(key), "%s|%s", db_name, stem);
    if (string_is_equal(key, rr_game[0]))
       return;

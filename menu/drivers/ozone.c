@@ -9941,17 +9941,7 @@ static enum menu_action ozone_parse_menu_entry_action(
             new_action = MENU_ACTION_ACCESSIBILITY_SPEAK_TITLE;
             break;
          }
-         else if (ozone->depth == 1)
-         {
-            /* Reset sidebar selection to Main Menu if stuck */
-            if (!ozone->show_sidebar && ozone->categories_selection_ptr > 0)
-               ozone_change_tab(ozone, MENU_ENUM_LABEL_MAIN_MENU, MENU_SETTINGS);
-
-            /* Jump to first item on Main Menu */
-            menu_st->selection_ptr = 0;
-            ozone_selection_changed(ozone, false);
-         }
-
+         /* The page about a game closes first: the list behind it stays on its row */
          if (     (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
                || (ozone->flags2 & OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS))
          {
@@ -9960,6 +9950,17 @@ static enum menu_action ozone_parse_menu_entry_action(
             ozone_hide_fullscreen_thumbnails(ozone, true);
             new_action     = MENU_ACTION_NOOP;
             break;
+         }
+
+         if (ozone->depth == 1)
+         {
+            /* Reset sidebar selection to Main Menu if stuck */
+            if (!ozone->show_sidebar && ozone->categories_selection_ptr > 0)
+               ozone_change_tab(ozone, MENU_ENUM_LABEL_MAIN_MENU, MENU_SETTINGS);
+
+            /* Jump to first item on Main Menu */
+            menu_st->selection_ptr = 0;
+            ozone_selection_changed(ozone, false);
          }
 
          if (menu_stack_size == 1)
@@ -11638,7 +11639,10 @@ static void ozone_render(void *data,
    /* The header icon's handle is a surface's, which a replacement or a
     * free retires: taken again then, before the frame can draw it */
    if (     ozone->header_icon
-         && ozone->header_retired != gfx_surface_retired())
+         && (  ozone->header_retired != gfx_surface_retired()
+            /* or the lists' icons were not loaded yet when it was chosen */
+            || (  ozone->categories_selection_ptr != 0
+               && ozone->header_icon == GFX_SURFACE_HANDLE(ozone->textures[OZONE_TEXTURE_RETROARCH]))))
       ozone_set_header_icon(ozone, settings->uints.menu_ozone_header_icon);
 
    /* Advance animated thumbnails (animated WebP) once per frame on the
