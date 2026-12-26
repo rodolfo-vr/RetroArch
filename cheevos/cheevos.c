@@ -862,6 +862,10 @@ void rcheevos_pause_hardcore(void)
       rcheevos_toggle_hardcore_paused();
 }
 
+/* Our own answers come at once, so the load callback runs inside rc_client's load
+ * call. When it gives up there (a core without memory), the client must outlive it. */
+static bool rcheevos_in_load = false;
+
 bool rcheevos_unload(void)
 {
    retrorama_content_closed();
@@ -918,7 +922,7 @@ bool rcheevos_unload(void)
          CMD_EVENT_NONE);
 #endif
 
-   if (!config_get_ptr()->arrays.cheevos_token[0])
+   if (!config_get_ptr()->arrays.cheevos_token[0] && !rcheevos_in_load)
    {
       /* If the config-level token has been cleared, we need to re-login on
        * loading the next game. Easiest way to do that is to destroy the client */
@@ -2088,6 +2092,7 @@ bool rcheevos_load(const void *data)
             }
          }
 
+         rcheevos_in_load = *root != '\0';
 #ifdef HAVE_THREADS
          /* Capture the current load generation; the callback
           * compares this against the live value to detect a
@@ -2104,6 +2109,7 @@ bool rcheevos_load(const void *data)
          rc_client_begin_identify_and_load_game(rcheevos_locals.client, console_id,
             info->path, data, data_size, rcheevos_client_load_game_callback, NULL);
 #endif
+         rcheevos_in_load = false;
       }
    }
 
