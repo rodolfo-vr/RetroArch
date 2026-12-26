@@ -11847,6 +11847,9 @@ void runloop_path_set_redirect(settings_t *settings,
          RARCH_LOG("[Override] %s \"%s\".\n",
                    msg_hash_to_str(MSG_REDIRECTING_SAVEFILE_TO),
                    runloop_st->name.savefile);
+#ifdef HAVE_CHEEVOS
+         retrorama_help_save(runloop_st->name.savefile);
+#endif
       }
 
       if (savestate_is_dir)
