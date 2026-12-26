@@ -1758,6 +1758,12 @@ void menu_rest_render(bool on, const char *core, const char *content)
    }
 }
 
+/* Main thread. Another one each time the menu comes up over a game */
+retro_time_t menu_rest_opened(void)
+{
+   return gi_rest_since;
+}
+
 /* Main thread */
 bool menu_rest_tiles(void)
 {

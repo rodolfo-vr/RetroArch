@@ -631,6 +631,7 @@ struct ozone_handle
    bool kino_rest;        /* drawing thread: over a game, in the dress of its console */
    retro_time_t kino_rest_since;
    float kino_rest_in;    /* 0 to 1, how far it has come up */
+   retro_time_t kino_tile_since; /* the opening whose first tile has been chosen */
    uint8_t kino_tile_num; /* the menu over a game as tiles, 0: as a list */
    uint8_t kino_tile[KINO_TILES];      /* entry of each tile */
    uint8_t kino_tile_kind[KINO_TILES]; /* row of kino_tile_kinds */
@@ -10255,6 +10256,16 @@ static void ozone_kino_tiles_render(ozone_handle_t *ozone)
          }
       if (kino_tile_kinds[kind[0]].id != MENU_ENUM_LABEL_RESUME_CONTENT)
          num = 0;
+      /* It opens on the first tile, wherever it was left: the way to each is always the same */
+      else if (ozone->kino_tile_since != menu_rest_opened())
+      {
+         ozone->kino_tile_since = menu_rest_opened();
+         if (menu_st->selection_ptr != tile[0])
+         {
+            menu_st->selection_ptr = tile[0];
+            ozone_selection_changed(ozone, false);
+         }
+      }
    }
    if (     num == ozone->kino_tile_num
          && !memcmp(tile, ozone->kino_tile, num) && !memcmp(kind, ozone->kino_tile_kind, num))
