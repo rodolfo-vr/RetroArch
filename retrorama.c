@@ -20,6 +20,7 @@
 #include <lists/dir_list.h>
 #include <lists/string_list.h>
 #include <streams/file_stream.h>
+#include <streams/rzip_stream.h>
 #include <string/stdstring.h>
 
 #include "retrorama.h"
@@ -37,6 +38,12 @@
 static char rr_id[64];
 static char rr_name[64];
 static char rr_challenge[64];
+static char rr_order[96];     /* what start.txt said */
+static char rr_help[16];      /* the game that is played with help */
+static unsigned rr_help_level, rr_help_opt;
+static struct { unsigned addr, when; uint8_t val, is; bool cond; } rr_hold[16];
+static unsigned rr_holds;
+static bool rr_help_said;
 static bool rr_profile_read = false;
 static char *rr_cache_unlocks, *rr_cache_best;
 static char rr_own_unlocks[72], rr_own_best[72];
@@ -187,8 +194,57 @@ bool retrorama_challenge_order(const char *id)
  * the next one, and leave it alone until the end comes, which takes a moment. */
 void retrorama_challenge_restart(void)
 {
-   if (*rr_challenge && retrorama_challenge_order(rr_challenge))
+   char path[PATH_MAX_LENGTH];
+   if (     (*rr_challenge || *rr_help) && *rr_order
+         && rr_path(path, sizeof(path), "start.txt", NULL) && rr_write(path, rr_order, strlen(rr_order)))
       rr_restart_at = cpu_features_get_time_usec();
+}
+
+bool retrorama_help_order(const char *game, unsigned level, unsigned options)
+{
+   char path[PATH_MAX_LENGTH], line[96];
+   rr_restart_at = 0;
+   if (!rr_safe(game) || !rr_path(path, sizeof(path), "start.txt", NULL))
+      return false;
+   snprintf(line, sizeof(line), "hilfe %.15s %u %u", game, level, options);
+   return rr_write(path, line, strlen(line));
+}
+
+bool retrorama_help(void) { return *rr_help != '\0'; }
+
+/* hilfe/<game>.tsv: K, option, address, value and, if it is to be held in play only, address and value of that */
+static void rr_help_read(const char *order)
+{
+   char game[16], name[32], path[PATH_MAX_LENGTH];
+   unsigned level = 0, opt = 0;
+   char *buf, *line, *next;
+   if (sscanf(order, "hilfe %15s %u %u", game, &level, &opt) != 3 || !rr_safe(game))
+      return;
+   snprintf(name, sizeof(name), "%s.tsv", game);
+   if (!rr_path(path, sizeof(path), "hilfe", name) || !(buf = rr_read(path, NULL)))
+      return;
+   strlcpy(rr_help, game, sizeof(rr_help));
+   rr_help_level = level;
+   rr_help_opt   = opt;
+   rr_help_said  = false;
+   rr_holds      = 0;
+   for (line = buf; line && *line; line = next)
+   {
+      unsigned o, a, v, ca, cv;
+      int n;
+      if ((next = strchr(line, '\n')))
+         *next++ = '\0';
+      n = sscanf(line, "K\t%u\t%x\t%u\t%x\t%u", &o, &a, &v, &ca, &cv);
+      if (n < 3 || o > 31 || !(opt & (1u << o)) || rr_holds >= ARRAY_SIZE(rr_hold))
+         continue;
+      rr_hold[rr_holds].addr = a;
+      rr_hold[rr_holds].val  = (uint8_t)v;
+      rr_hold[rr_holds].cond = n == 5;
+      rr_hold[rr_holds].when = n == 5 ? ca : 0;
+      rr_hold[rr_holds].is   = n == 5 ? (uint8_t)cv : 0;
+      rr_holds++;
+   }
+   free(buf);
 }
 
 static void rr_order_read(void)
@@ -208,6 +264,14 @@ static void rr_order_read(void)
       return;
    rr_first_line(buf);
    filestream_delete(path);
+   strlcpy(rr_order, buf, sizeof(rr_order));
+   rr_help[0] = '\0';
+   if (string_starts_with(buf, "hilfe "))
+   {
+      rr_challenge[0] = '\0';
+      rr_help_read(buf);
+   }
+   else
    {
       char name[80], def[PATH_MAX_LENGTH];
       snprintf(name, sizeof(name), "%.70s.json", buf);
@@ -229,6 +293,14 @@ void retrorama_redirect(char *savefile_dir, size_t savefile_len, char *savestate
       /* A challenge never sees or touches the real saves. */
       if (!rr_path(base, sizeof(base), "challenge-ablage", NULL))
          return;
+   }
+   else if (*rr_help)
+   {
+      /* its own saves, one folder for each profile */
+      char dir[PATH_MAX_LENGTH];
+      if (!retrorama_profile_dir(dir, sizeof(dir)))
+         return;
+      fill_pathname_join_special(base, dir, "hilfe", sizeof(base));
    }
    else if (!*rr_id || !retrorama_profile_dir(base, sizeof(base)))
       return;
@@ -526,11 +598,13 @@ bool retrorama_server_call(const rc_api_request_t *request,
       int64_t len = 0;
       char *buf   = NULL;
       rr_param(post, "m", hash, sizeof(hash));
-      if (*rr_challenge)
+      if (*rr_help) /* the game without its achievements */
+         snprintf(name, sizeof(name), "%s.json", rr_help);
+      else if (*rr_challenge)
          snprintf(name, sizeof(name), "%s.json", rr_challenge);
       else
          snprintf(name, sizeof(name), "%s.json", rr_safe(hash) ? hash : "x");
-      if (rr_path(path, sizeof(path), *rr_challenge ? "challenges" : "erfolge", name))
+      if (rr_path(path, sizeof(path), *rr_help ? "hilfe" : *rr_challenge ? "challenges" : "erfolge", name))
          buf = rr_read(path, &len);
       RARCH_LOG("[Retrorama] profile \"%s\", %s: %s\n", rr_name, name, buf ? "found" : "none");
       if (buf)
@@ -668,33 +742,54 @@ static void rr_start_state(void)
    void *buf   = NULL;
    int64_t len = 0;
    bool ok     = false;
-   snprintf(name, sizeof(name), "%s.state", rr_challenge);
-   if (     rr_path(path, sizeof(path), "challenges", name)
-         && filestream_read_file(path, &buf, &len) && buf && len > 0)
+   if (*rr_help)
+      snprintf(name, sizeof(name), "%s-%u.state", rr_help, rr_help_level);
+   else
+      snprintf(name, sizeof(name), "%s.state", rr_challenge);
+   if (     rr_path(path, sizeof(path), *rr_help ? "hilfe" : "challenges", name)
+         && rzipstream_read_file(path, &buf, &len) && buf && len > 0)
       ok = content_deserialize_state(buf, (size_t)len);
    free(buf);
    /* the clock and the conditions start from zero too */
    rcheevos_reset_game(true);
    rr_popup = false;
-   RARCH_LOG("[Retrorama] start state of \"%s\": %s\n", rr_challenge, ok ? "loaded" : "FAILED");
+   RARCH_LOG("[Retrorama] start state of \"%s\": %s\n", *rr_help ? name : rr_challenge, ok ? "loaded" : "FAILED");
 }
 
 void retrorama_frame(void)
 {
-   if (rr_again && !--rr_again && *rr_challenge)
+   unsigned i;
+   if (rr_again && !--rr_again && (*rr_challenge || (*rr_help && rr_help_level)))
       rr_start_state();
+   if (!*rr_help || rr_again)
+      return;
+   for (i = 0; i < rr_holds; i++)
+   {
+      uint8_t *p = rr_hold[i].cond ? rcheevos_patch_address(rr_hold[i].when) : NULL;
+      if (rr_hold[i].cond && (!p || *p != rr_hold[i].is))
+         continue;
+      if ((p = rcheevos_patch_address(rr_hold[i].addr)))
+         *p = rr_hold[i].val;
+   }
 }
 
 void retrorama_content_closed(void)
 {
    rr_challenge[0] = '\0';
+   rr_help[0]      = '\0';
+   rr_holds        = 0;
    rr_again        = 0;
 }
 
 void retrorama_game_ready(void)
 {
-   if (*rr_challenge)
+   if (*rr_challenge || *rr_help)
       rr_again = 2;
+   if (*rr_help && !rr_help_said)
+   {
+      rr_help_said = true;
+      rr_say("Mit Hilfe: Hier gibt es keine Erfolge", 2500);
+   }
 }
 
 /* ---- for the menu ---- */

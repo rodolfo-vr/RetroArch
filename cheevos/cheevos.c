@@ -1747,7 +1747,7 @@ static void rcheevos_finalize_game_load(rc_client_t* client)
 
 static void rcheevos_finalize_game_load_on_ui_thread(void)
 {
-   if (!*retrorama_challenge())
+   if (!*retrorama_challenge() && !retrorama_help())
       rcheevos_show_game_placard();
    retrorama_game_ready();
 

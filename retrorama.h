@@ -42,6 +42,11 @@ bool retrorama_popup_wanted(void);
 /* Once a frame while a game with achievements runs. */
 void retrorama_frame(void);
 
+/* "Mit Hilfe spielen": from a chosen level and with bytes held, without achievements and with saves of
+ * its own. The order is good for the next game that is loaded. level 0: from the beginning. */
+bool retrorama_help_order(const char *game, unsigned level, unsigned options);
+bool retrorama_help(void);
+
 void retrorama_content_closed(void);
 
 /* Called by runloop_path_set_redirect with the folders from the settings. */

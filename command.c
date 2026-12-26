@@ -5823,7 +5823,7 @@ size_t command_event_save_auto_state(void)
    _len += strlcpy_lit(savestate_name_auto + _len, ".auto",
            sizeof(savestate_name_auto) - _len);
 #ifdef HAVE_CHEEVOS
-   if (*retrorama_challenge())
+   if (*retrorama_challenge() || retrorama_help())
       return 0;
 #endif
    if (!resume_guard_may_save(savestate_name_auto))
@@ -5932,7 +5932,7 @@ bool command_event_load_auto_state(void)
     * and an existing .auto state file outranks stale metadata. */
 
 #ifdef HAVE_CHEEVOS
-   if (rcheevos_hardcore_active() || *retrorama_challenge())
+   if (rcheevos_hardcore_active() || *retrorama_challenge() || retrorama_help())
       return false;
 #endif
 #ifdef HAVE_NETWORKING
