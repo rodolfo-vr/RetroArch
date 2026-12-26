@@ -1553,6 +1553,10 @@ static bool gi_dress_load(gi_dress_t *d, const char *art, const char *content, i
       {"md",   "md",    "Sega - Mega Drive - Genesis"},
       {"32x",  "md",    "Sega - 32X"},
       {"ms",   "sms",   "Sega - Master System - Mark III"},
+      {"gg",   "gg",    "Sega - Game Gear"},
+      {"pce",  "pce",   "NEC - PC Engine - TurboGrafx 16"},
+      {"ngp",  "ngp",   "SNK - Neo Geo Pocket Color"},
+      {"vb",   "vb",    "Nintendo - Virtual Boy"},
       {"dc",   "dc",    "Sega - Dreamcast"},
       {"ps1",  "ps1",   "Sony - PlayStation"},
       {"psp",  "ps1",   "Sony - PlayStation Portable"},
@@ -1700,7 +1704,8 @@ static const char *gi_core_art(const char *core, const char *content)
       {"mgba", "gba"}, {"desmume", "ds"}, {"melonds", "ds"}, {"swanstation", "ps1"},
       {"ppsspp", "psp"}, {"genesis_plus_gx", "md"}, {"picodrive", "32x"}, {"flycast", "dc"},
       {"fbneo", "arc"}, {"fbalpha", "arc"}, {"mame", "arc"}, {"stella", "a26"},
-      {"prosystem", "a78"}, {"handy", "lynx"}, {"dolphin", "gc"}};
+      {"prosystem", "a78"}, {"handy", "lynx"}, {"dolphin", "gc"},
+      {"mednafen_pce", "pce"}, {"mednafen_ngp", "ngp"}, {"mednafen_vb", "vb"}};
    const char *base = path_basename(core);
    const char *ext  = path_get_extension(content);
    unsigned i;
@@ -1710,6 +1715,8 @@ static const char *gi_core_art(const char *core, const char *content)
          if (string_is_equal(cores[i][1], "md") && (string_is_equal_noncase(ext, "sms")
                   || strstr(content, "MasterSystem")))
             return "ms";
+         if (string_is_equal(cores[i][1], "md") && string_is_equal_noncase(ext, "gg"))
+            return "gg";
          return cores[i][1];
       }
    return "";
