@@ -11638,11 +11638,12 @@ static void ozone_render(void *data,
 
    /* The header icon's handle is a surface's, which a replacement or a
     * free retires: taken again then, before the frame can draw it */
-   if (     ozone->header_icon
-         && (  ozone->header_retired != gfx_surface_retired()
-            /* or the lists' icons were not loaded yet when it was chosen */
-            || (  ozone->categories_selection_ptr != 0
-               && ozone->header_icon == GFX_SURFACE_HANDLE(ozone->textures[OZONE_TEXTURE_RETROARCH]))))
+   if (     (  ozone->header_icon
+            && ozone->header_retired != gfx_surface_retired())
+         /* none since the pictures were loaded anew, or the lists' icons were not there yet */
+         || (  ozone->categories_selection_ptr != 0
+            && (  !ozone->header_icon
+               || ozone->header_icon == GFX_SURFACE_HANDLE(ozone->textures[OZONE_TEXTURE_RETROARCH]))))
       ozone_set_header_icon(ozone, settings->uints.menu_ozone_header_icon);
 
    /* Advance animated thumbnails (animated WebP) once per frame on the
