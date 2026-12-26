@@ -33,7 +33,7 @@
 enum rr_page { RR_NONE = 0, RR_PICK, RR_PROFILE };
 
 typedef struct { char badge[24]; bool done; } rr_goal_t;
-typedef struct { char id[48]; char name[64]; char rule[96]; char best[16]; int medal; } rr_challenge_t;
+typedef struct { char id[48]; char name[64]; char rule[96]; char best[16]; char record[96]; bool mine; int medal; } rr_challenge_t;
 
 /* What the drawing thread needs, in one piece */
 typedef struct
@@ -454,6 +454,18 @@ void menu_goals_select(const char *db_name, const char *stem, const char *path,
             }
             else
                strlcpy(c->best, "offen", sizeof(c->best));
+            {
+               char who[64], t[16];
+               c->record[0] = '\0';
+               if (retrorama_record(lb, &best, who, sizeof(who), &c->mine))
+               {
+                  rr_time(t, sizeof(t), best);
+                  if (c->mine)
+                     strlcpy(c->record, "Rekord", sizeof(c->record));
+                  else
+                     snprintf(c->record, sizeof(c->record), "Rekord %s, %s", t, who);
+               }
+            }
          }
       }
       free(copy);
@@ -837,7 +849,12 @@ void menu_goals_draw(const menu_retrorama_view_t *v, float alpha, uint32_t accen
          rr_quad(v, x, y + (h - d) / 2, d, d, medal[g.c[i].medal], alpha);
          rr_text(v, v->font_small, g.c[i].name, x + (int)(36 * s), y + h / 2 - l, 0xFFFFFF, alpha, 0);
          rr_text(v, v->font_small, g.c[i].rule, x + (int)(36 * s), y + h / 2, 0xA9A4BA, alpha, 0);
-         rr_text(v, v->font_small, g.c[i].best, x + w - (int)(30 * s), y + (h - l) / 2, 0xFFFFFF, alpha, 2);
+         /* with more than one player, whose time is to beat stands below the own one */
+         rr_text(v, v->font_small, g.c[i].best, x + w - (int)(30 * s),
+               *g.c[i].record ? y + h / 2 - l : y + (h - l) / 2, 0xFFFFFF, alpha, 2);
+         if (*g.c[i].record)
+            rr_text(v, v->font_small, g.c[i].record, x + w - (int)(30 * s), y + h / 2,
+                  g.c[i].mine ? 0xFFD166 : 0xA9A4BA, alpha, 2);
       }
    }
    else if (g.all)

@@ -14,6 +14,7 @@
 #include <time.h>
 
 #include <compat/strl.h>
+#include <encodings/utf.h>
 #include <features/features_cpu.h>
 #include <file/file_path.h>
 #include <lists/dir_list.h>
@@ -761,6 +762,39 @@ bool retrorama_best(unsigned id, int *value)
    unsigned have;
    return rr_line_of("bestzeiten.tsv", &rr_cache_best, rr_own_best, id, s, sizeof(s))
       && sscanf(s, "%u\t%d", &have, value) == 2;
+}
+
+/* The best time of everybody who has a profile here. False while there is only one, or no time yet. */
+bool retrorama_record(unsigned id, int *value, char *name, size_t len, bool *mine)
+{
+   static retrorama_profile_t p[12];
+   unsigned i, n = retrorama_profile_list(p, 12);
+   bool found    = false;
+   if (n < 2)
+      return false;
+   for (i = 0; i < n; i++)
+   {
+      char dir[PATH_MAX_LENGTH], path[PATH_MAX_LENGTH];
+      char *buf, *line;
+      if (!rr_path(dir, sizeof(dir), "profile", *p[i].id ? p[i].id : RR_FIRST))
+         continue;
+      fill_pathname_join_special(path, dir, "bestzeiten.tsv", sizeof(path));
+      buf = rr_read(path, NULL);
+      for (line = buf; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL)
+      {
+         unsigned have;
+         int v;
+         if (     sscanf(line, "%u\t%d", &have, &v) != 2 || have != id
+               || (found && v >= *value))
+            continue;
+         found  = true;
+         *value = v;
+         *mine  = string_is_equal(p[i].id, retrorama_profile_id());
+         utf8cpy(name, len, p[i].name, 14);
+      }
+      free(buf);
+   }
+   return found;
 }
 
 void retrorama_challenge_order_cancel(void)
