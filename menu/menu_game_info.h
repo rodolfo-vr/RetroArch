@@ -87,6 +87,7 @@ void menu_rest_draw(const menu_game_info_view_t *v, float x, float y, float w, f
 
 /* The tiles of that menu: main thread, are there any? Drawing thread: a symbol, a frame. */
 bool menu_rest_tiles(void);
+retro_time_t menu_rest_opened(void);
 void menu_rest_icon(const menu_game_info_view_t *v, unsigned cell, float x, float y, float size);
 void menu_rest_frame(const menu_game_info_view_t *v, float x, float y, float w, float h, float scale);
 
