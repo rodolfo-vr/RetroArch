@@ -298,6 +298,8 @@ void menu_game_info_stem(char *s, size_t len, const char *path)
    const char *p;
    const char *base = path;
    char *inner;
+   if (!path)
+      path = base = "";
    for (p = path; *p && strncmp(p, ".zip#", 5) && strncmp(p, ".7z#", 4); p++)
       if (*p == '/' || *p == '\\')
          base = p + 1;
