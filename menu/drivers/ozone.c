@@ -631,6 +631,8 @@ struct ozone_handle
    bool kino_rest;        /* drawing thread: over a game, in the dress of its console */
    retro_time_t kino_rest_since;
    float kino_rest_in;    /* 0 to 1, how far it has come up */
+   size_t kino_back;      /* row a challenge was started from */
+   uint8_t kino_back_state; /* 1: started, 2: it runs, 0: nothing to come back to */
    retro_time_t kino_tile_since; /* the opening whose first tile has been chosen */
    uint8_t kino_tile_num; /* the menu over a game as tiles, 0: as a list */
    uint8_t kino_tile[KINO_TILES];      /* entry of each tile */
@@ -10338,6 +10340,13 @@ static int ozone_menu_entry_action(
    if (ozone_kino_tiles_action(ozone, action))
       return 0;
 #ifdef HAVE_CHEEVOS
+   /* A challenge starts straight from the list, which forgets its row over the game */
+   if (     ozone->game_info && action == MENU_ACTION_OK
+         && (ozone->flags & OZONE_FLAG_IS_PLAYLIST))
+   {
+      ozone->kino_back       = i;
+      ozone->kino_back_state = 1;
+   }
    if (     ozone_is_kino(ozone) && action != MENU_ACTION_NOOP
          && (  (ozone->game_info && menu_goals_action(action))
             || menu_retrorama_action(action, !(ozone->flags & OZONE_FLAG_IS_PLAYLIST)
@@ -11136,6 +11145,30 @@ static void ozone_kino_context_destroy(ozone_handle_t *ozone)
 
 /* Main thread, each frame while the page is up: which game it is about.
  * Lists of games and the menu of one, not a running game or its states. */
+static void ozone_kino_back(ozone_handle_t *ozone)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_t *list          = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   if (!ozone->kino_back_state)
+      return;
+   if (ozone->flags & OZONE_FLAG_LIBRETRO_RUNNING)
+      ozone->kino_back_state = 2;
+   else if (ozone->kino_back_state == 2)
+   {
+      ozone->kino_back_state = 0;
+      if (     (ozone->flags & OZONE_FLAG_IS_PLAYLIST) && list
+            && menu_st->selection_ptr == 0 && ozone->kino_back < list->size
+            && list->list[ozone->kino_back].type == FILE_TYPE_RPL_ENTRY)
+      {
+         menu_st->selection_ptr = ozone->kino_back;
+         ozone_selection_changed(ozone, false);
+      }
+   }
+   /* the page of a game in the list was left, or OK meant the entry itself */
+   else if (!(ozone->flags & OZONE_FLAG_IS_PLAYLIST))
+      ozone->kino_back_state = 0;
+}
+
 static void ozone_game_info_render(ozone_handle_t *ozone)
 {
    const struct playlist_entry *entry = NULL;
@@ -12253,6 +12286,7 @@ static void ozone_render(void *data,
    ozone->cursor_fade_started = false;
    GFX_ANIMATION_CLEAR_ACTIVE(p_anim);
    ozone_kino_start(ozone);
+   ozone_kino_back(ozone);
    menu_rest_render(ozone_is_kino(ozone)
          && (ozone->flags & OZONE_FLAG_LIBRETRO_RUNNING)
          && ozone->sidebar_offset + ozone->dimensions_sidebar_width < 0.5f,
