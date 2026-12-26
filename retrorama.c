@@ -14,6 +14,7 @@
 #include <time.h>
 
 #include <compat/strl.h>
+#include <encodings/utf.h>
 #include <features/features_cpu.h>
 #include <file/file_path.h>
 #include <lists/dir_list.h>
@@ -45,6 +46,7 @@ static unsigned rr_again = 0; /* frames until the challenge starts over */
 
 static void rr_cache_drop(void);
 static void rr_say(const char *msg, unsigned ms);
+static void rr_titles_give(void);
 
 static bool rr_safe(const char *s)
 {
@@ -334,6 +336,96 @@ static char *rr_unlocks(void)
    return out;
 }
 
+/* titel.tsv: id, kind, how many, XP, badge, name, text, games as "id=achievements,..".
+ * Kinds: spiele (at least one achievement in so many of the games), komplett (all of them in so
+ * many), gold (so many gold medals; the ids are those of challenges). An achievement carries its
+ * game: id / 10. */
+static bool rr_title_reached(const char *kind, unsigned need, const char *games, const char *unlocks)
+{
+   unsigned n     = 0;
+   bool gold      = !strcmp(kind, "gold"), all = !strcmp(kind, "komplett");
+   const char *g, *line;
+   for (g = games; g && *g; g = strchr(g, ',') ? strchr(g, ',') + 1 : NULL)
+   {
+      unsigned game, total, have = 0, id;
+      if (sscanf(g, "%u=%u", &game, &total) != 2)
+         continue;
+      for (line = unlocks; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL)
+         if (     sscanf(line, "%u\t", &id) == 1 && id / 10 == game
+               && (!gold || id % 10 == 1))
+            have++;
+      if (have >= (all ? total : 1))
+         n++;
+   }
+   return need && n >= need;
+}
+
+/* Goes through the titles: with a table the menu's copy is filled, without one the new titles are given out. */
+static unsigned rr_titles(const char *unlocks, retrorama_title_t *t, unsigned max, unsigned *id_new, unsigned *xp_new, char *name_new, size_t len)
+{
+   char path[PATH_MAX_LENGTH];
+   char *buf      = rr_path(path, sizeof(path), "titel.tsv", NULL) ? rr_read(path, NULL) : NULL;
+   char *line, *next;
+   unsigned n     = 0;
+   for (line = buf; line && *line; line = next)
+   {
+      char *f[8], *p = line;
+      const char *u;
+      unsigned id, have, i;
+      bool done = false;
+      if ((next = strchr(line, '\n')))
+         *next++ = '\0';
+      line[strcspn(line, "\r")] = '\0';
+      for (i = 0; i < 8 && p; i++)
+      {
+         f[i] = p;
+         if ((p = strchr(p, '\t')))
+            *p++ = '\0';
+      }
+      if (i < 8)
+         continue;
+      id = (unsigned)strtoul(f[0], NULL, 10);
+      for (u = unlocks; u && *u && !done; u = strchr(u, '\n') ? strchr(u, '\n') + 1 : NULL)
+         done = sscanf(u, "%u\t", &have) == 1 && have == id;
+      if (t)
+      {
+         if (n >= max)
+            break;
+         memset(&t[n], 0, sizeof(t[n]));
+         t[n].done = done;
+         t[n].xp   = (unsigned)strtoul(f[3], NULL, 10);
+         strlcpy(t[n].badge, f[4], sizeof(t[n].badge));
+         strlcpy(t[n].name,  f[5], sizeof(t[n].name));
+         strlcpy(t[n].text,  f[6], sizeof(t[n].text));
+         n++;
+      }
+      else if (!done && rr_title_reached(f[1], (unsigned)strtoul(f[2], NULL, 10), f[7], unlocks))
+      {
+         *id_new = id;
+         *xp_new = (unsigned)strtoul(f[3], NULL, 10);
+         strlcpy(name_new, f[5], len);
+         n = 1;
+         break;
+      }
+   }
+   free(buf);
+   return n;
+}
+
+unsigned retrorama_titles(const char *profile, retrorama_title_t *t, unsigned max)
+{
+   char dir[PATH_MAX_LENGTH], path[PATH_MAX_LENGTH];
+   char *buf;
+   unsigned n;
+   if (!rr_path(dir, sizeof(dir), "profile", *profile ? profile : RR_FIRST))
+      return 0;
+   fill_pathname_join_special(path, dir, "erfolge.tsv", sizeof(path));
+   buf = rr_read(path, NULL);
+   n   = rr_titles(buf, t, max, NULL, NULL, NULL, 0);
+   free(buf);
+   return n;
+}
+
 static bool rr_unlock_add(unsigned id, unsigned points, const char *hash)
 {
    char path[PATH_MAX_LENGTH], add[128];
@@ -469,6 +561,7 @@ bool retrorama_server_call(const rc_api_request_t *request,
       a    = rc_client_get_achievement_info(client, id);
       game = rc_client_get_game_info(client);
       rr_unlock_add(id, a ? a->points : 0, game && game->hash ? game->hash : "");
+      rr_titles_give();
       memset(&sum, 0, sizeof(sum));
       rc_client_get_user_game_summary(client, &sum);
       snprintf(out, sizeof(out), "{\"Success\":true,\"Score\":%u,\"SoftcoreScore\":%u,\"AchievementID\":%u,\"AchievementsRemaining\":%u}",
@@ -518,6 +611,27 @@ static void rr_say(const char *msg, unsigned ms)
 #endif
       runloop_msg_queue_push(msg, strlen(msg), 1, ms * 60 / 1000, true, NULL,
             MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+}
+
+/* After an achievement: may be the one that was missing for a title, or for two. */
+static void rr_titles_give(void)
+{
+   char path[PATH_MAX_LENGTH], name[48], msg[256];
+   unsigned id, xp, i;
+   msg[0] = 0;
+   for (i = 0; i < RETRORAMA_TITLES; i++)
+   {
+      char *buf  = rr_profile_file("erfolge.tsv", path, sizeof(path));
+      bool found = rr_titles(buf, NULL, 0, &id, &xp, name, sizeof(name)) != 0;
+      free(buf);
+      if (!found || !rr_unlock_add(id, xp, "titel"))
+         break;
+      strlcat(msg, *msg ? " und " : "Neuer Titel: ", sizeof(msg));
+      strlcat(msg, name, sizeof(msg));
+      RARCH_LOG("[Retrorama] title %u \"%s\"\n", id, name);
+   }
+   if (*msg)
+      rr_say(msg, 5000);
 }
 
 void retrorama_challenge_over(bool reached)
@@ -761,6 +875,39 @@ bool retrorama_best(unsigned id, int *value)
    unsigned have;
    return rr_line_of("bestzeiten.tsv", &rr_cache_best, rr_own_best, id, s, sizeof(s))
       && sscanf(s, "%u\t%d", &have, value) == 2;
+}
+
+/* The best time of everybody who has a profile here. False while there is only one, or no time yet. */
+bool retrorama_record(unsigned id, int *value, char *name, size_t len, bool *mine)
+{
+   static retrorama_profile_t p[12];
+   unsigned i, n = retrorama_profile_list(p, 12);
+   bool found    = false;
+   if (n < 2)
+      return false;
+   for (i = 0; i < n; i++)
+   {
+      char dir[PATH_MAX_LENGTH], path[PATH_MAX_LENGTH];
+      char *buf, *line;
+      if (!rr_path(dir, sizeof(dir), "profile", *p[i].id ? p[i].id : RR_FIRST))
+         continue;
+      fill_pathname_join_special(path, dir, "bestzeiten.tsv", sizeof(path));
+      buf = rr_read(path, NULL);
+      for (line = buf; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL)
+      {
+         unsigned have;
+         int v;
+         if (     sscanf(line, "%u\t%d", &have, &v) != 2 || have != id
+               || (found && v >= *value))
+            continue;
+         found  = true;
+         *value = v;
+         *mine  = string_is_equal(p[i].id, retrorama_profile_id());
+         utf8cpy(name, len, p[i].name, 14);
+      }
+      free(buf);
+   }
+   return found;
 }
 
 void retrorama_challenge_order_cancel(void)
