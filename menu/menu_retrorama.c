@@ -512,6 +512,27 @@ bool menu_goals_available(void)
    return g->all || g->num_ch;
 }
 
+/* As a start from the list does: the history takes the name of the console from this row */
+static void rr_mark_row(const char *path)
+{
+   const struct playlist_entry *entry = NULL;
+   struct menu_state *menu_st         = menu_state_get_ptr();
+   playlist_t *list                   = playlist_get_cached();
+   size_t i, n                        = playlist_size(list);
+
+   if (!menu_st->driver_data)
+      return;
+   for (i = 0; i < n; i++)
+   {
+      playlist_get_index(list, i, &entry);
+      if (entry && entry->path && string_is_equal(entry->path, path))
+      {
+         menu_st->driver_data->rpl_entry_selection_ptr = (unsigned)i;
+         return;
+      }
+   }
+}
+
 bool menu_goals_action(enum menu_action action)
 {
    if (!rr_g.num_ch)
@@ -544,6 +565,7 @@ bool menu_goals_action(enum menu_action action)
             content_ctx_info_t info;
             char path[PATH_MAX_LENGTH], core[PATH_MAX_LENGTH], label[256];
             memset(&info, 0, sizeof(info));
+            rr_mark_row(rr_game[1]);
             /* the list these came from goes while the game loads */
             strlcpy(path,  rr_game[1], sizeof(path));
             strlcpy(core,  rr_game[2], sizeof(core));
