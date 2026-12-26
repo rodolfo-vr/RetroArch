@@ -80,6 +80,7 @@ bool retrorama_profile_save(const retrorama_profile_t *p);
 bool retrorama_profile_new(const char *name, char *id, size_t len);
 bool retrorama_unlocked(unsigned id);
 bool retrorama_best(unsigned id, int *value);
+bool retrorama_record(unsigned id, int *value, char *name, size_t len, bool *mine);
 void retrorama_challenge_order_cancel(void);
 void retrorama_pick_skip(void);
 bool retrorama_pick_skipped(void);
