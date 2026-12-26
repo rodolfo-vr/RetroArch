@@ -1007,7 +1007,7 @@ void menu_goals_draw(const menu_retrorama_view_t *v, float alpha, uint32_t accen
          {
             name  = "Start";
             snprintf(from, sizeof(from), "\xE2\x80\xB9  %s  \xE2\x80\xBA", g.at ? g.level[g.at - 1] : "Spielanfang");
-            value = from;
+            value = g.num_levels ? from : "Spielanfang";
          }
          else if (g.panel && i <= g.num_options)
          {

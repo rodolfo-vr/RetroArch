@@ -41,9 +41,10 @@ static char rr_challenge[64];
 static char rr_order[96];     /* what start.txt said */
 static char rr_help[16];      /* the game that is played with help */
 static unsigned rr_help_level, rr_help_opt;
-static struct { unsigned addr, when; uint8_t val, is; bool cond; } rr_hold[16];
+static struct { unsigned addr, from, when; uint8_t val, is; bool copy, cond; } rr_hold[16];
 static unsigned rr_holds;
 static bool rr_help_said;
+static char rr_save_normal[PATH_MAX_LENGTH], rr_save_help[PATH_MAX_LENGTH];
 static bool rr_profile_read = false;
 static char *rr_cache_unlocks, *rr_cache_best;
 static char rr_own_unlocks[72], rr_own_best[72];
@@ -212,7 +213,8 @@ bool retrorama_help_order(const char *game, unsigned level, unsigned options)
 
 bool retrorama_help(void) { return *rr_help != '\0'; }
 
-/* hilfe/<game>.tsv: K, option, address, value and, if it is to be held in play only, address and value of that */
+/* hilfe/<game>.tsv: K, option, address, value or @address to take it from (energy: its maximum) and, if it
+ * is to be held in play only, address and value of that */
 static void rr_help_read(const char *order)
 {
    char game[16], name[32], path[PATH_MAX_LENGTH];
@@ -230,13 +232,18 @@ static void rr_help_read(const char *order)
    rr_holds      = 0;
    for (line = buf; line && *line; line = next)
    {
-      unsigned o, a, v, ca, cv;
+      unsigned o, a, v = 0, ca, cv;
+      char val[12];
       int n;
       if ((next = strchr(line, '\n')))
          *next++ = '\0';
-      n = sscanf(line, "K\t%u\t%x\t%u\t%x\t%u", &o, &a, &v, &ca, &cv);
+      n = sscanf(line, "K\t%u\t%x\t%11s\t%x\t%u", &o, &a, val, &ca, &cv);
       if (n < 3 || o > 31 || !(opt & (1u << o)) || rr_holds >= ARRAY_SIZE(rr_hold))
          continue;
+      if (sscanf(val, *val == '@' ? "@%x" : "%u", &v) != 1)
+         continue;
+      rr_hold[rr_holds].copy = *val == '@';
+      rr_hold[rr_holds].from = v;
       rr_hold[rr_holds].addr = a;
       rr_hold[rr_holds].val  = (uint8_t)v;
       rr_hold[rr_holds].cond = n == 5;
@@ -286,6 +293,7 @@ void retrorama_redirect(char *savefile_dir, size_t savefile_len, char *savestate
    char base[PATH_MAX_LENGTH];
    if (*runloop_state_get_ptr()->runtime_content_path_basename)
       rr_played = true;
+   rr_save_help[0] = '\0';
    rr_profile_load();
    rr_order_read();
    if (*rr_challenge)
@@ -301,6 +309,16 @@ void retrorama_redirect(char *savefile_dir, size_t savefile_len, char *savestate
       if (!retrorama_profile_dir(dir, sizeof(dir)))
          return;
       fill_pathname_join_special(base, dir, "hilfe", sizeof(base));
+      if (*rr_id)
+         fill_pathname_join_special(rr_save_normal, dir, "saves", sizeof(rr_save_normal));
+      else
+         strlcpy(rr_save_normal, savefile_dir, sizeof(rr_save_normal));
+      {
+         size_t n = strlen(rr_save_normal);
+         while (n > 1 && (rr_save_normal[n - 1] == '/' || rr_save_normal[n - 1] == '\\'))
+            rr_save_normal[--n] = '\0';
+      }
+      fill_pathname_join_special(rr_save_help, base, "saves", sizeof(rr_save_help));
    }
    else if (!*rr_id || !retrorama_profile_dir(base, sizeof(base)))
       return;
@@ -708,6 +726,21 @@ static void rr_titles_give(void)
       rr_say(msg, 5000);
 }
 
+void retrorama_help_save(const char *srm)
+{
+   char from[PATH_MAX_LENGTH];
+   void *buf   = NULL;
+   int64_t len = 0;
+   size_t n    = strlen(rr_save_help);
+   if (!*rr_help || !n || !srm || strncmp(srm, rr_save_help, n) || path_is_valid(srm))
+      return;
+   snprintf(from, sizeof(from), "%s%s", rr_save_normal, srm + n);
+   if (path_is_valid(from) && filestream_read_file(from, &buf, &len) && len > 0)
+      RARCH_LOG("[Retrorama] help starts with a copy of \"%s\": %s\n", from,
+            filestream_write_file(srm, buf, len) ? "written" : "FAILED");
+   free(buf);
+}
+
 void retrorama_challenge_over(bool reached)
 {
    if (!*rr_challenge)
@@ -768,6 +801,12 @@ void retrorama_frame(void)
       uint8_t *p = rr_hold[i].cond ? rcheevos_patch_address(rr_hold[i].when) : NULL;
       if (rr_hold[i].cond && (!p || *p != rr_hold[i].is))
          continue;
+      if (rr_hold[i].copy)
+      {
+         if (!(p = rcheevos_patch_address(rr_hold[i].from)))
+            continue;
+         rr_hold[i].val = *p;
+      }
       if ((p = rcheevos_patch_address(rr_hold[i].addr)))
          *p = rr_hold[i].val;
    }

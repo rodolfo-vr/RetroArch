@@ -47,6 +47,9 @@ void retrorama_frame(void);
 bool retrorama_help_order(const char *game, unsigned level, unsigned options);
 bool retrorama_help(void);
 
+/* The first time a game is played with help it gets a copy of the normal save. srm: the redirected one */
+void retrorama_help_save(const char *srm);
+
 void retrorama_content_closed(void);
 
 /* Called by runloop_path_set_redirect with the folders from the settings. */
