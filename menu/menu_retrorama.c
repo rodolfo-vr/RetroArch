@@ -50,12 +50,19 @@ typedef struct
    int num_titles, title;
 } rr_page_t;
 
+#define RR_LEVELS 64
 typedef struct
 {
    int num_goals;     /* shown */
    int all, done;     /* counted */
    int num_ch;
    int focus;         /* -1: not in the list */
+   /* playing with help: a row below the challenges that opens four of its own */
+   char help[16];
+   char level[RR_LEVELS][32];
+   char option[2][32];
+   int num_levels, num_options, at, opts;
+   bool panel;
    rr_goal_t g[RR_GOALS];
    rr_challenge_t c[RR_CHALLENGES];
 } rr_goals_t;
@@ -454,6 +461,23 @@ void menu_goals_select(const char *db_name, const char *stem, const char *path,
                rr_tex_want(g->badge);
             }
          }
+         else if (mine && *f == 'H')
+         {
+            strlcpy(rr_g.help, rr_field(&line), sizeof(rr_g.help));
+            rr_g.help[strcspn(rr_g.help, "\r")] = '\0';
+         }
+         else if (mine && *f == 'L' && rr_g.num_levels < RR_LEVELS)
+         {
+            char *l = rr_g.level[rr_g.num_levels++];
+            strlcpy(l, rr_field(&line), sizeof(rr_g.level[0]));
+            l[strcspn(l, "\r")] = '\0';
+         }
+         else if (mine && *f == 'O' && rr_g.num_options < 2)
+         {
+            char *o = rr_g.option[rr_g.num_options++];
+            strlcpy(o, rr_field(&line), sizeof(rr_g.option[0]));
+            o[strcspn(o, "\r")] = '\0';
+         }
          else if (mine && *f == 'C' && rr_g.num_ch < RR_CHALLENGES)
          {
             rr_challenge_t *c = &rr_g.c[rr_g.num_ch++];
@@ -509,7 +533,7 @@ void menu_goals_reset(void)
 bool menu_goals_available(void)
 {
    const rr_goals_t *g = &rr_goals_slot[retro_atomic_load_acquire_int(&rr_goals_front)];
-   return g->all || g->num_ch;
+   return g->all || g->num_ch || *g->help;
 }
 
 /* As a start from the list does: the history takes the name of the console from this row */
@@ -533,15 +557,73 @@ static void rr_mark_row(const char *path)
    }
 }
 
+static void rr_launch(bool ordered)
+{
+   content_ctx_info_t info;
+   char path[PATH_MAX_LENGTH], core[PATH_MAX_LENGTH], label[256];
+   if (!ordered)
+      return;
+   memset(&info, 0, sizeof(info));
+   rr_mark_row(rr_game[1]);
+   /* the list these came from goes while the game loads */
+   strlcpy(path,  rr_game[1], sizeof(path));
+   strlcpy(core,  rr_game[2], sizeof(core));
+   strlcpy(label, rr_game[3], sizeof(label));
+   if (!task_push_load_content_from_playlist_from_menu(core, path,
+         *label ? label : NULL, &info, NULL, NULL))
+      retrorama_challenge_order_cancel();
+   rr_game[0][0] = '\0'; /* read again afterwards: there may be a new best time */
+}
+
+/* Rows: from where, the options, go */
+static void rr_panel_action(enum menu_action action)
+{
+   int last = rr_g.num_options + 1, step = action == MENU_ACTION_LEFT ? -1 : 1;
+   switch (action)
+   {
+      case MENU_ACTION_UP:
+         if (rr_g.focus > 0)
+            rr_g.focus--;
+         break;
+      case MENU_ACTION_DOWN:
+         if (rr_g.focus < last)
+            rr_g.focus++;
+         break;
+      case MENU_ACTION_CANCEL:
+         rr_g.panel = false;
+         rr_g.focus = rr_g.num_ch;
+         break;
+      case MENU_ACTION_LEFT:
+      case MENU_ACTION_RIGHT:
+      case MENU_ACTION_OK:
+         if (rr_g.focus == 0)
+            rr_g.at = (rr_g.at + step + rr_g.num_levels + 1) % (rr_g.num_levels + 1);
+         else if (rr_g.focus < last)
+            rr_g.opts ^= 1 << (rr_g.focus - 1);
+         else if (action == MENU_ACTION_OK)
+            rr_launch(retrorama_help_order(rr_g.help, (unsigned)rr_g.at, (unsigned)rr_g.opts));
+         break;
+      default:
+         break;
+   }
+}
+
 bool menu_goals_action(enum menu_action action)
 {
-   if (!rr_g.num_ch)
+   int rows = rr_g.num_ch + (*rr_g.help ? 1 : 0);
+   if (!rows)
       return false;
    if (rr_g.focus < 0)
    {
       if (action != MENU_ACTION_RIGHT)
          return false;
       rr_g.focus = 0;
+      rr_goals_publish();
+      return true;
+   }
+   if (rr_g.panel)
+   {
+      rr_panel_action(action);
       rr_goals_publish();
       return true;
    }
@@ -552,7 +634,7 @@ bool menu_goals_action(enum menu_action action)
             rr_g.focus--;
          break;
       case MENU_ACTION_DOWN:
-         if (rr_g.focus < rr_g.num_ch - 1)
+         if (rr_g.focus < rows - 1)
             rr_g.focus++;
          break;
       case MENU_ACTION_LEFT:
@@ -560,20 +642,12 @@ bool menu_goals_action(enum menu_action action)
          rr_g.focus = -1;
          break;
       case MENU_ACTION_OK:
-         if (retrorama_challenge_order(rr_g.c[rr_g.focus].id))
+         if (rr_g.focus < rr_g.num_ch)
+            rr_launch(retrorama_challenge_order(rr_g.c[rr_g.focus].id));
+         else
          {
-            content_ctx_info_t info;
-            char path[PATH_MAX_LENGTH], core[PATH_MAX_LENGTH], label[256];
-            memset(&info, 0, sizeof(info));
-            rr_mark_row(rr_game[1]);
-            /* the list these came from goes while the game loads */
-            strlcpy(path,  rr_game[1], sizeof(path));
-            strlcpy(core,  rr_game[2], sizeof(core));
-            strlcpy(label, rr_game[3], sizeof(label));
-            if (!task_push_load_content_from_playlist_from_menu(core, path,
-                  *label ? label : NULL, &info, NULL, NULL))
-               retrorama_challenge_order_cancel();
-            rr_game[0][0] = '\0'; /* read again afterwards: there may be a new best time */
+            rr_g.panel = true;
+            rr_g.focus = 0;
          }
          break;
       default:
@@ -899,12 +973,12 @@ void menu_goals_draw(const menu_retrorama_view_t *v, float alpha, uint32_t accen
       for (i = 0; i < g.num_goals; i++)
          rr_pic(v, g.g[i].badge, x + (int)((i % 4) * 112 * s), (int)((750 + (i / 4) * 112) * s), (int)(96 * s), alpha);
    }
-   if (g.num_ch)
+   if (g.num_ch || *g.help)
    {
       int x = (int)(1080 * s), w = (int)(770 * s);
       if (!dress)
          rr_text(v, v->font_small, "CHALLENGES", x, (int)(712 * s), accent, alpha, 0);
-      for (i = 0; i < g.num_ch; i++)
+      for (i = 0; !g.panel && i < g.num_ch; i++)
       {
          int y = (int)((748 + i * 58) * s), h = (int)(54 * s), d = (int)(18 * s);
          int l = v->font_small->line_height;
@@ -922,6 +996,37 @@ void menu_goals_draw(const menu_retrorama_view_t *v, float alpha, uint32_t accen
          if (*g.c[i].record)
             rr_text(v, v->font_small, g.c[i].record, x + w - (int)(30 * s), y + h / 2,
                   g.c[i].mine ? 0xFFD166 : 0xA9A4BA, alpha, 2);
+      }
+         for (i = g.panel ? 0 : g.num_ch; *g.help && i <= (g.panel ? g.num_options + 1 : g.num_ch); i++)
+      {
+         int y = (int)((748 + i * 58) * s), h = (int)(54 * s);
+         int l = v->font_small->line_height;
+         const char *name = "Mit Hilfe spielen", *value = "ohne Erfolge";
+         char from[48];
+         if (g.panel && i == 0)
+         {
+            name  = "Start";
+            snprintf(from, sizeof(from), "\xE2\x80\xB9  %s  \xE2\x80\xBA", g.at ? g.level[g.at - 1] : "Spielanfang");
+            value = from;
+         }
+         else if (g.panel && i <= g.num_options)
+         {
+            name  = g.option[i - 1];
+            value = g.opts & (1 << (i - 1)) ? "an" : "aus";
+         }
+         else if (g.panel)
+         {
+            name  = "Los geht's";
+            value = "ohne Erfolge";
+         }
+         if (i == g.focus)
+         {
+            rr_quad(v, x - (int)(12 * s), y, w, h, 0xFFFFFF, 0.14f * alpha);
+            rr_edge(v, x - (int)(12 * s), y, w, h, (int)(3 * s), dress ? accent : 0xC3AEF0, alpha);
+         }
+         rr_text(v, v->font_small, name, x + (int)(36 * s), y + (h - l) / 2, 0xFFFFFF, alpha, 0);
+         rr_text(v, v->font_small, value, x + w - (int)(30 * s), y + (h - l) / 2,
+               g.panel && i <= g.num_options ? 0xFFFFFF : 0xA9A4BA, alpha, 2);
       }
    }
    else if (g.all)
