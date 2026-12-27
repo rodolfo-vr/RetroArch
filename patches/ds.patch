@@ -1,0 +1,785 @@
+diff --git a/desmume/Makefile.libretro b/desmume/Makefile.libretro
+index 6a05924f..32d9218f 100644
+--- a/desmume/Makefile.libretro
++++ b/desmume/Makefile.libretro
+@@ -300,7 +300,7 @@ else
+    CXX ?= g++
+    SHARED := -shared -static-libgcc -static-libstdc++ -Wl,--version-script=$(CORE_DIR)/libretro/link.T
+    ifeq ($(DEBUG), 0)
+-      SHARED += -s
++      SHARED +=
+    endif
+    DESMUME_JIT = 1
+    HAVE_DIRENT_WIN = 1
+diff --git a/desmume/src/GPU.cpp b/desmume/src/GPU.cpp
+index 363cd693..98e93b06 100644
+--- a/desmume/src/GPU.cpp
++++ b/desmume/src/GPU.cpp
+@@ -58,7 +58,76 @@
+ u16 GPUEngineBase::_fadeInColors[17][0x8000];
+ u16 GPUEngineBase::_fadeOutColors[17][0x8000];
+ u8 GPUEngineBase::_blendTable555[17][17][32][32];
+-GPUEngineBase::MosaicLookup GPUEngineBase::_mosaicLookup;
++
++// Engine B draws its line on a second thread while engine A draws on the emulation thread. The
++// engines only share video memory, which nobody writes in the meantime (display capture goes to
++// banks that are not mapped to an engine). The worker spins between two lines and sleeps outside of
++// the visible picture.
++#include <rthreads/rthreads.h>
++#include "utils/fastsync.h"
++
++class EngineLineWorker
++{
++	FastCounter _posted;
++	FastCounter _done;
++	bool _exit;
++	GPUEngineB *_engine;
++	u16 _line;
++	bool _skip;
++	sthread_t *_thread;
++
++	static void Entry(void *arg) { ((EngineLineWorker *)arg)->Loop(); }
++
++	void Loop()
++	{
++		uint32_t seen = 0;
++		for (;;)
++		{
++			// Two lines are 60 to 100 microseconds apart
++			seen = this->_posted.WaitChange(seen, 400000);
++			if (this->_exit)
++				return;
++			if (this->_engine->isCustomRenderingNeeded)
++				this->_engine->RenderLine<true>(this->_line, this->_skip);
++			else
++				this->_engine->RenderLine<false>(this->_line, this->_skip);
++			this->_done.Increment();
++		}
++	}
++
++public:
++	EngineLineWorker() : _exit(false), _engine(NULL), _line(0), _skip(false), _thread(NULL) {}
++
++	~EngineLineWorker()
++	{
++		if (this->_thread != NULL)
++		{
++			this->_exit = true;
++			this->_posted.Increment();
++			sthread_join(this->_thread);
++		}
++	}
++
++	void Post(GPUEngineB *engine, const u16 l, bool skip)
++	{
++		this->_engine = engine;
++		this->_line = l;
++		this->_skip = skip;
++		if (this->_thread == NULL)
++			this->_thread = sthread_create(&Entry, this);
++		this->_posted.Increment();
++	}
++
++	void Wait()
++	{
++		const uint32_t target = this->_posted.Get();
++		uint32_t d = this->_done.Get();
++		while (d != target)
++			d = this->_done.WaitChange(d, 4000000);
++	}
++};
++
++static EngineLineWorker *_engineLineWorker = NULL;
+ 
+ GPUSubsystem *GPU = NULL;
+ 
+@@ -2687,6 +2756,13 @@ void GPUEngineBase::BlitNativeToCustomFramebuffer()
+ 		return;
+ 	}
+ 	
++	if (dispInfo.customWidth == GPU_FRAMEBUFFER_NATIVE_WIDTH && dispInfo.customHeight == GPU_FRAMEBUFFER_NATIVE_HEIGHT)
++	{
++		memcpy(this->customBuffer, this->nativeBuffer, GPU_FRAMEBUFFER_NATIVE_WIDTH * GPU_FRAMEBUFFER_NATIVE_HEIGHT * sizeof(u16));
++		GPU->SetDisplayDidCustomRender(this->_targetDisplayID, true);
++		return;
++	}
++	
+ 	u16 *src = this->nativeBuffer;
+ 	u16 *dst = this->customBuffer;
+ 	u16 *dstLine = this->customBuffer;
+@@ -4166,6 +4242,9 @@ GPUSubsystem::GPUSubsystem()
+ 
+ GPUSubsystem::~GPUSubsystem()
+ {
++	delete _engineLineWorker;
++	_engineLineWorker = NULL;
++	
+ 	memalign_free(this->_customFramebuffer);
+ 	memalign_free(this->_customVRAM);
+ 	memalign_free(_gpuDstToSrcIndex);
+@@ -4508,6 +4587,14 @@ void GPUSubsystem::RenderLine(const u16 l, bool skip)
+ 		GPU->UpdateVRAM3DUsageProperties();
+ 	}
+ 	
++	const bool parallel = !skip && CommonSettings.num_cores > 1;
++	if (parallel)
++	{
++		if (_engineLineWorker == NULL)
++			_engineLineWorker = new EngineLineWorker();
++		_engineLineWorker->Post(this->_engineSub, l, skip);
++	}
++	
+ 	if (this->_engineMain->isCustomRenderingNeeded)
+ 	{
+ 		this->_engineMain->RenderLine<true>(l, skip);
+@@ -4517,7 +4604,11 @@ void GPUSubsystem::RenderLine(const u16 l, bool skip)
+ 		this->_engineMain->RenderLine<false>(l, skip);
+ 	}
+ 	
+-	if (this->_engineSub->isCustomRenderingNeeded)
++	if (parallel)
++	{
++		_engineLineWorker->Wait();
++	}
++	else if (this->_engineSub->isCustomRenderingNeeded)
+ 	{
+ 		this->_engineSub->RenderLine<true>(l, skip);
+ 	}
+diff --git a/desmume/src/GPU.h b/desmume/src/GPU.h
+index c11d7e8d..902447e2 100644
+--- a/desmume/src/GPU.h
++++ b/desmume/src/GPU.h
+@@ -711,7 +711,7 @@ protected:
+ 	static const CACHE_ALIGN u16 _sizeTab[8][4][2];
+ 	static const CACHE_ALIGN u8 _winEmpty[GPU_FRAMEBUFFER_NATIVE_WIDTH];
+ 	
+-	static struct MosaicLookup {
++	struct MosaicLookup {
+ 		
+ 		struct TableEntry {
+ 			u8 begin, trunc;
+diff --git a/desmume/src/libretro/libretro.cpp b/desmume/src/libretro/libretro.cpp
+index 4d32d238..be398997 100644
+--- a/desmume/src/libretro/libretro.cpp
++++ b/desmume/src/libretro/libretro.cpp
+@@ -1,3 +1,6 @@
++#ifdef __SSE2__
++#include <emmintrin.h>
++#endif
+ #include <stdarg.h>
+ #include <libretro.h>
+ 
+@@ -280,7 +283,19 @@ static void SwapScreen(uint16_t *dst, const uint16_t *src, uint32_t pitch)
+ 
+    for(i = 0; i < GPU_LR_FRAMEBUFFER_NATIVE_HEIGHT; i ++)
+    {
+-      for(j = 0; j < GPU_LR_FRAMEBUFFER_NATIVE_WIDTH; j ++)
++      j = 0;
++#ifdef __SSE2__
++      for(; j + 8 <= GPU_LR_FRAMEBUFFER_NATIVE_WIDTH; j += 8, src += 8, dst += 8)
++      {
++         const __m128i c = _mm_loadu_si128((const __m128i *)src);
++         __m128i d = _mm_slli_epi16(c, 11);
++         d = _mm_or_si128(d, _mm_slli_epi16(_mm_and_si128(c, _mm_set1_epi16(0x03e0)), 1));
++         d = _mm_or_si128(d, _mm_srli_epi16(_mm_and_si128(c, _mm_set1_epi16(0x0200)), 4));
++         d = _mm_or_si128(d, _mm_srli_epi16(_mm_and_si128(c, _mm_set1_epi16(0x7c00)), 10));
++         _mm_storeu_si128((__m128i *)dst, d);
++      }
++#endif
++      for(; j < GPU_LR_FRAMEBUFFER_NATIVE_WIDTH; j ++)
+       {
+          uint16_t col = *src++;
+          *dst++ = CONVERT_COLOR(col);
+@@ -1699,8 +1714,11 @@ bool retro_unserialize(const void * data, size_t size)
+     return savestate_load(&state);
+ }
+ 
++extern "C" void sampler_start(void);
++extern "C" void sampler_stop(void);
+ bool retro_load_game(const struct retro_game_info *game)
+ {
++   sampler_start();
+    if (!game || colorMode != RETRO_PIXEL_FORMAT_RGB565)
+       return false;
+ 
+@@ -1753,6 +1771,7 @@ bool retro_load_game_special(unsigned game_type, const struct retro_game_info *i
+ 
+ void retro_unload_game (void)
+ {
++   sampler_stop();
+     NDS_FreeROM();
+     if (screen_buf)
+        free(screen_buf);
+diff --git a/desmume/src/rasterize.cpp b/desmume/src/rasterize.cpp
+index 8c147933..3ec05eda 100644
+--- a/desmume/src/rasterize.cpp
++++ b/desmume/src/rasterize.cpp
+@@ -273,6 +273,9 @@ static FORCEINLINE void alphaBlend(FragmentColor &dst, const FragmentColor src)
+ 	}
+ }
+ 
++// Which rasterizer thread draws a line. A bit mask would leave one of three threads without work.
++static u8 _lineOwner[GPU_FRAMEBUFFER_NATIVE_HEIGHT * 16 + 1];
++
+ template<bool RENDERER>
+ class RasterizerUnit
+ {
+@@ -738,13 +741,13 @@ public:
+ 		//HACK: special handling for horizontal line poly
+ 		if (lineHack && left->Height == 0 && right->Height == 0 && left->Y<framebufferHeight && left->Y>=0)
+ 		{
+-			bool draw = (!SLI || (left->Y & SLI_MASK) == SLI_VALUE);
++			bool draw = (!SLI || _lineOwner[left->Y] == SLI_VALUE);
+ 			if(draw) drawscanline<isShadowPolygon>(polyAttr, dstColor, framebufferWidth, framebufferHeight, left,right,lineHack);
+ 		}
+ 
+ 		while(Height--)
+ 		{
+-			bool draw = (!SLI || (left->Y & SLI_MASK) == SLI_VALUE);
++			bool draw = (!SLI || _lineOwner[left->Y] == SLI_VALUE);
+ 			if(draw) drawscanline<isShadowPolygon>(polyAttr, dstColor, framebufferWidth, framebufferHeight, left,right,lineHack);
+ 			const int xl = left->X;
+ 			const int xr = right->X;
+@@ -925,6 +928,11 @@ public:
+ 		}
+ 	}
+ 	
++	void ClearOwnLines()
++	{
++		this->_softRender->ClearLines(SLI_VALUE);
++	}
++	
+ 	template<bool SLI>
+ 	FORCEINLINE void mainLoop()
+ 	{
+@@ -1003,6 +1011,7 @@ static bool rasterizerUnitTasksInited = false;
+ static void* execRasterizerUnit(void *arg)
+ {
+ 	intptr_t which = (intptr_t)arg;
++	rasterizerUnit[which].ClearOwnLines();
+ 	rasterizerUnit[which].mainLoop<true>();
+ 	return 0;
+ }
+@@ -1090,6 +1099,8 @@ GPU3DInterface gpu3DRasterize = {
+ 
+ SoftRasterizerRenderer::SoftRasterizerRenderer()
+ {
++	_deferClear = false;
++	_clearPending = false;
+ 	_renderID = RENDERID_SOFTRASTERIZER;
+ 	_renderName = "SoftRasterizer";
+ 	
+@@ -1156,6 +1167,8 @@ SoftRasterizerRenderer::SoftRasterizerRenderer()
+ 	Reset();
+ 	
+ 	printf("SoftRast Initialized with cores=%d\n", (int)rasterizerCores);
++	for (size_t y = 0; y < sizeof(_lineOwner); y++)
++		_lineOwner[y] = y % rasterizerCores;
+ }
+ 
+ SoftRasterizerRenderer::~SoftRasterizerRenderer()
+@@ -1452,7 +1465,10 @@ Render3DError SoftRasterizerRenderer::BeginRender(const GFX3D &engine)
+ 		if (this->currentRenderState->enableFog)
+ 			this->UpdateFogTable(this->currentRenderState->fogDensityTable);
+ 		
++		this->_deferClear = rasterizerCores > 1 && !engine.renderState.enableClearImage;
++		this->_clearPending = false;
+ 		this->ClearFramebuffer(engine.renderState);
++		this->_deferClear = false;
+ 		this->_stateSetupNeedsFinish = false;
+ 	}
+ 	
+@@ -1832,6 +1848,9 @@ Render3DError SoftRasterizerRenderer::ClearUsingImage(const u16 *__restrict colo
+ 
+ Render3DError SoftRasterizerRenderer::ClearUsingValues(const FragmentColor &clearColor, const FragmentAttributes &clearAttributes) const
+ {
++	if (this->PostponeClear(clearColor, clearAttributes))
++		return RENDER3DERROR_NOERR;
++	
+    size_t i;
+ 	FragmentColor convertedClearColor = clearColor;
+ 	convertedClearColor.r = GFX3D_5TO6(clearColor.r);
+@@ -1847,6 +1866,44 @@ Render3DError SoftRasterizerRenderer::ClearUsingValues(const FragmentColor &clea
+ 	return RENDER3DERROR_NOERR;
+ }
+ 
++bool SoftRasterizerRenderer::PostponeClear(const FragmentColor &clearColor, const FragmentAttributes &clearAttributes) const
++{
++	if (!this->_deferClear)
++		return false;
++	this->_pendingClearColor = clearColor;
++	this->_pendingClearColor.r = GFX3D_5TO6(clearColor.r);
++	this->_pendingClearColor.g = GFX3D_5TO6(clearColor.g);
++	this->_pendingClearColor.b = GFX3D_5TO6(clearColor.b);
++	this->_pendingClearAttributes = clearAttributes;
++	this->_clearPending = true;
++	return true;
++}
++
++void SoftRasterizerRenderer::ClearLines(const size_t value)
++{
++	if (!this->_clearPending)
++		return;
++	const size_t w = this->_framebufferWidth;
++	const FragmentAttributes &attr = this->_pendingClearAttributes;
++	for (size_t y = 0; y < this->_framebufferHeight; y++)
++	{
++		if (_lineOwner[y] != value)
++			continue;
++		const size_t i = y * w;
++		FragmentColor *color = this->_framebufferColor + i;
++		u32 *depth = this->_framebufferAttributes->depth + i;
++		for (size_t x = 0; x < w; x++)
++			color[x].color = this->_pendingClearColor.color;
++		for (size_t x = 0; x < w; x++)
++			depth[x] = attr.depth;
++		memset(this->_framebufferAttributes->opaquePolyID + i, attr.opaquePolyID, w);
++		memset(this->_framebufferAttributes->translucentPolyID + i, attr.translucentPolyID, w);
++		memset(this->_framebufferAttributes->stencil + i, attr.stencil, w);
++		memset(this->_framebufferAttributes->isFogged + i, attr.isFogged, w);
++		memset(this->_framebufferAttributes->isTranslucentPoly + i, attr.isTranslucentPoly, w);
++	}
++}
++
+ Render3DError SoftRasterizerRenderer::Reset()
+ {
+ 	if (rasterizerCores > 1)
+@@ -1991,6 +2048,9 @@ Render3DError SoftRasterizerRenderer::SetFramebufferSize(size_t w, size_t h)
+ 
+ Render3DError SoftRasterizerRenderer_SSE2::ClearUsingValues(const FragmentColor &clearColor, const FragmentAttributes &clearAttributes) const
+ {
++	if (this->PostponeClear(clearColor, clearAttributes))
++		return RENDER3DERROR_NOERR;
++	
+    size_t i;
+ 	FragmentColor convertedClearColor = clearColor;
+ 	convertedClearColor.r = GFX3D_5TO6(clearColor.r);
+diff --git a/desmume/src/rasterize.h b/desmume/src/rasterize.h
+index 5d9ff907..660f22f6 100644
+--- a/desmume/src/rasterize.h
++++ b/desmume/src/rasterize.h
+@@ -69,9 +69,17 @@ protected:
+ 	virtual Render3DError EndRender(const u64 frameCount);
+ 	
+ 	virtual Render3DError ClearUsingImage(const u16 *__restrict colorBuffer, const u32 *__restrict depthBuffer, const u8 *__restrict fogBuffer, const u8 *__restrict polyIDBuffer);
++	// With rasterizer threads every thread clears its own lines before it draws, see ClearLines()
++	mutable bool _deferClear;
++	mutable bool _clearPending;
++	mutable FragmentColor _pendingClearColor;
++	mutable FragmentAttributes _pendingClearAttributes;
++	bool PostponeClear(const FragmentColor &clearColor, const FragmentAttributes &clearAttributes) const;
+ 	virtual Render3DError ClearUsingValues(const FragmentColor &clearColor, const FragmentAttributes &clearAttributes) const;
+ 	
+ public:
++	void ClearLines(const size_t value);
++
+ 	int _debug_drawClippedUserPoly;
+ 	size_t _clippedPolyCount;
+ 	FragmentColor toonColor32LUT[32];
+diff --git a/desmume/src/utils/fastsync.h b/desmume/src/utils/fastsync.h
+new file mode 100644
+index 00000000..33d0e946
+--- /dev/null
++++ b/desmume/src/utils/fastsync.h
+@@ -0,0 +1,87 @@
++/* Hand-off between two threads for work that comes many times per frame: the waiting side spins for a while and then sleeps on a
++ * condition variable. The kernel is only involved when somebody really sleeps. */
++#ifndef FASTSYNC_H
++#define FASTSYNC_H
++
++#include <atomic>
++#include <stdint.h>
++#include <emmintrin.h>
++#ifdef _WIN32
++#include <windows.h>
++#include <x86intrin.h>
++#else
++#include <pthread.h>
++#include <x86intrin.h>
++#endif
++
++class FastCounter
++{
++	std::atomic<uint32_t> _value;
++	std::atomic<uint32_t> _sleepers;
++#ifdef _WIN32
++	SRWLOCK _lock;
++	CONDITION_VARIABLE _cond;
++	void Lock() { AcquireSRWLockExclusive(&_lock); }
++	void Unlock() { ReleaseSRWLockExclusive(&_lock); }
++	void Sleep_() { SleepConditionVariableSRW(&_cond, &_lock, INFINITE, 0); }
++	void WakeAll() { WakeAllConditionVariable(&_cond); }
++#else
++	pthread_mutex_t _lock;
++	pthread_cond_t _cond;
++	void Lock() { pthread_mutex_lock(&_lock); }
++	void Unlock() { pthread_mutex_unlock(&_lock); }
++	void Sleep_() { pthread_cond_wait(&_cond, &_lock); }
++	void WakeAll() { pthread_cond_broadcast(&_cond); }
++#endif
++
++public:
++	FastCounter() : _value(0), _sleepers(0)
++	{
++#ifdef _WIN32
++		InitializeSRWLock(&_lock);
++		InitializeConditionVariable(&_cond);
++#else
++		pthread_mutex_init(&_lock, NULL);
++		pthread_cond_init(&_cond, NULL);
++#endif
++	}
++
++	uint32_t Get() const { return _value.load(std::memory_order_acquire); }
++
++	void Increment()
++	{
++		_value.fetch_add(1); // full barrier: a sleeper either sees the new value or is seen here
++		if (_sleepers.load() != 0)
++		{
++			Lock();
++			WakeAll();
++			Unlock();
++		}
++	}
++
++	// Returns when the value differs from old
++	uint32_t WaitChange(const uint32_t old, const uint64_t spinCycles)
++	{
++		uint32_t v = Get();
++		if (v != old)
++			return v;
++		const uint64_t start = __rdtsc();
++		do
++		{
++			for (int i = 0; i < 16; i++)
++				_mm_pause();
++			v = Get();
++			if (v != old)
++				return v;
++		} while (__rdtsc() - start < spinCycles);
++		Lock();
++		_sleepers.fetch_add(1);
++		while ((v = _value.load()) == old)
++			Sleep_();
++		_sleepers.fetch_sub(1);
++		Unlock();
++		return v;
++	}
++};
++
++#endif
+diff --git a/desmume/src/utils/task.cpp b/desmume/src/utils/task.cpp
+index be5fec85..4ae78d1c 100644
+--- a/desmume/src/utils/task.cpp
++++ b/desmume/src/utils/task.cpp
+@@ -1,170 +1,139 @@
+-/*
+-	Copyright (C) 2009-2013 DeSmuME team
+-
+-	This file is free software: you can redistribute it and/or modify
+-	it under the terms of the GNU General Public License as published by
+-	the Free Software Foundation, either version 2 of the License, or
+-	(at your option) any later version.
+-
+-	This file is distributed in the hope that it will be useful,
+-	but WITHOUT ANY WARRANTY; without even the implied warranty of
+-	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+-	GNU General Public License for more details.
+-
+-	You should have received a copy of the GNU General Public License
+-	along with the this software.  If not, see <http://www.gnu.org/licenses/>.
+-*/
+-
+-#include "task.h"
+-#include <stdio.h>
+-
+-#include <rthreads/rthreads.h>
+-
+-class Task::Impl {
+-private:
+-	sthread_t *_thread;
+-	bool _isThreadRunning;
+-	
+-public:
+-	Impl();
+-	~Impl();
+-
+-	void start(void);
+-	void execute(const TWork &work, void *param);
+-	void* finish();
+-	void shutdown();
+-
+-   slock_t *mutex;
+-   scond_t *condWork;
+-	TWork workFunc;
+-	void *workFuncParam;
+-	void *ret;
+-	bool exitThread;
+-};
+-
+-static void taskProc(void *arg)
+-{
+-	Task::Impl *ctx = (Task::Impl *)arg;
+-
+-	do {
+-		slock_lock(ctx->mutex);
+-
+-		while (!ctx->workFunc && !ctx->exitThread)
+-			scond_wait(ctx->condWork, ctx->mutex);
+-
+-		if (ctx->workFunc)
+-			ctx->ret = ctx->workFunc(ctx->workFuncParam);
+-      else
+-			ctx->ret = NULL;
+-
+-		ctx->workFunc = NULL;
+-		scond_signal(ctx->condWork);
+-
+-		slock_unlock(ctx->mutex);
+-
+-	} while(!ctx->exitThread);
+-}
+-
+-Task::Impl::Impl()
+-{
+-	_isThreadRunning = false;
+-	workFunc         = NULL;
+-	workFuncParam    = NULL;
+-	ret              = NULL;
+-	exitThread       = false;
+-
+-	mutex            = slock_new();
+-   condWork         = scond_new();
+-}
+-
+-Task::Impl::~Impl()
+-{
+-	shutdown();
+-	slock_free(mutex);
+-	scond_free(condWork);
+-}
+-
+-void Task::Impl::start(void)
+-{
+-	slock_lock(this->mutex);
+-
+-	if (this->_isThreadRunning)
+-   {
+-		slock_unlock(this->mutex);
+-		return;
+-	}
+-
+-	this->workFunc         = NULL;
+-	this->workFuncParam    = NULL;
+-	this->ret              = NULL;
+-	this->exitThread       = false;
+-	this->_isThreadRunning = true;
+-	this->_thread          = (sthread_t*)sthread_create(&taskProc, this);
+-
+-	slock_unlock(this->mutex);
+-}
+-
+-void Task::Impl::execute(const TWork &work, void *param)
+-{
+-	slock_lock(this->mutex);
+-
+-	if (!work || !this->_isThreadRunning)
+-      goto end;
+-
+-	this->workFunc      = work;
+-	this->workFuncParam = param;
+-	scond_signal(this->condWork);
+-
+-end:
+-	slock_unlock(this->mutex);
+-}
+-
+-void* Task::Impl::finish()
+-{
+-	void *returnValue = NULL;
+-
+-	slock_lock(this->mutex);
+-
+-	if (!this->_isThreadRunning)
+-      goto end;
+-
+-	while (this->workFunc != NULL)
+-		scond_wait(this->condWork, this->mutex);
+-
+-	returnValue = this->ret;
+-
+-end:
+-	slock_unlock(this->mutex);
+-
+-	return returnValue;
+-}
+-
+-void Task::Impl::shutdown()
+-{
+-	slock_lock(this->mutex);
+-
+-	if (!this->_isThreadRunning)
+-      goto end;
+-
+-	this->workFunc   = NULL;
+-	this->exitThread = true;
+-	scond_signal(this->condWork);
+-
+-	slock_unlock(this->mutex);
+-	sthread_join(this->_thread);
+-
+-	slock_lock(this->mutex);
+-	this->_isThreadRunning = false;
+-
+-end:
+-	slock_unlock(this->mutex);
+-}
+-
+-void Task::start(void) { impl->start(); }
+-void Task::shutdown() { impl->shutdown(); }
+-Task::Task() : impl(new Task::Impl()) {}
+-Task::~Task() { delete impl; }
+-void Task::execute(const TWork &work, void* param) { impl->execute(work,param); }
+-void* Task::finish() { return impl->finish(); }
+-
+-
++/*
++	Copyright (C) 2009-2013 DeSmuME team
++
++	This file is free software: you can redistribute it and/or modify
++	it under the terms of the GNU General Public License as published by
++	the Free Software Foundation, either version 2 of the License, or
++	(at your option) any later version.
++
++	This file is distributed in the hope that it will be useful,
++	but WITHOUT ANY WARRANTY; without even the implied warranty of
++	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++	GNU General Public License for more details.
++
++	You should have received a copy of the GNU General Public License
++	along with the this software.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++#include "task.h"
++#include <stdio.h>
++
++#include <rthreads/rthreads.h>
++#include "fastsync.h"
++
++// The tasks are short (about 1 ms) and come several times per frame. About 0.1 ms of spinning covers
++// the gap between two steps of the same frame; for the rest of the frame the thread sleeps.
++static const uint64_t kTaskSpinCycles = 200000;
++
++class Task::Impl {
++private:
++	sthread_t *_thread;
++	bool _isThreadRunning;
++	uint32_t _target;
++
++public:
++	Impl() : _thread(NULL), _isThreadRunning(false), _target(0), workFunc(NULL), workFuncParam(NULL), ret(NULL), exitThread(false) {}
++	~Impl() { shutdown(); }
++
++	void start(void);
++	void execute(const TWork &work, void *param);
++	void* finish();
++	void shutdown();
++
++	// Number of the last task somebody has started: the worker, or the owner if it needs the result
++	// before the worker has woken up
++	std::atomic<uint32_t> claimed;
++	FastCounter posted;
++	FastCounter done;
++	uint32_t first;
++	TWork workFunc;
++	void *workFuncParam;
++	void *ret;
++	bool exitThread;
++
++	// Runs task number id unless it has been started already
++	void Run(uint32_t id)
++	{
++		uint32_t before = id - 1;
++		if (!this->claimed.compare_exchange_strong(before, id))
++			return;
++		this->ret = this->workFunc(this->workFuncParam);
++		this->done.Increment();
++	}
++};
++
++static void taskProc(void *arg)
++{
++	Task::Impl *ctx = (Task::Impl *)arg;
++	uint32_t seen = ctx->first;
++#ifdef _WIN32
++	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
++#endif
++
++	for (;;)
++	{
++		// The owner posts one task at a time and waits for it before the next one
++		seen = ctx->posted.WaitChange(seen, kTaskSpinCycles);
++		if (ctx->exitThread)
++			return;
++		ctx->Run(seen);
++	}
++}
++
++void Task::Impl::start(void)
++{
++	if (this->_isThreadRunning)
++		return;
++	this->exitThread = false;
++	this->first = this->posted.Get();
++	this->_target = this->done.Get();
++	this->claimed.store(this->first);
++	this->_isThreadRunning = true;
++	this->_thread = (sthread_t*)sthread_create(&taskProc, this);
++}
++
++void Task::Impl::execute(const TWork &work, void *param)
++{
++	if (!work || !this->_isThreadRunning)
++		return;
++	this->finish();
++	this->workFunc = work;
++	this->workFuncParam = param;
++	this->_target++;
++	this->posted.Increment();
++}
++
++void* Task::Impl::finish()
++{
++	if (!this->_isThreadRunning)
++		return NULL;
++	uint32_t d = this->done.Get();
++	if (d != this->_target)
++	{
++		this->Run(this->posted.Get());
++		d = this->done.Get();
++	}
++	while (d != this->_target)
++		d = this->done.WaitChange(d, 20 * kTaskSpinCycles);
++	return this->ret;
++}
++
++void Task::Impl::shutdown()
++{
++	if (!this->_isThreadRunning)
++		return;
++	this->finish();
++	this->exitThread = true;
++	this->posted.Increment();
++	sthread_join(this->_thread);
++	this->_isThreadRunning = false;
++}
++
++void Task::start(void) { impl->start(); }
++void Task::shutdown() { impl->shutdown(); }
++Task::Task() : impl(new Task::Impl()) {}
++Task::~Task() { delete impl; }
++void Task::execute(const TWork &work, void* param) { impl->execute(work,param); }
++void* Task::finish() { return impl->finish(); }
++
++

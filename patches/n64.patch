@@ -1,0 +1,709 @@
+diff --git a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/RingBufferPool.cpp b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/RingBufferPool.cpp
+index 586ddf8..a9692b3 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/RingBufferPool.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/RingBufferPool.cpp
+@@ -52,134 +52,80 @@ size_t PoolBufferPointer::getSize() const
+ }
+ 
+ RingBufferPool::RingBufferPool(size_t _poolSize) :
+-	m_poolBuffer(m_startBufferPoolSize, 0),
+ 	m_inUseStartOffset(0),
+ 	m_inUseEndOffset(0),
+-	m_full(false),
++	m_liveBuffers(0),
++	m_poolBuffer(m_startBufferPoolSize, 0),
+ 	m_maxBufferPoolSize(_poolSize)
+ {
+ 
+ }
+ 
+-PoolBufferPointer RingBufferPool::createPoolBuffer(const char* _buffer, size_t _bufferSize)
++// Finds room for _size bytes in one piece. Called with m_mutex held. With live buffers in the
++// pool the end never catches up with the start, so equal offsets always mean an empty pool.
++bool RingBufferPool::findSpace(size_t _size, size_t& _offset)
+ {
+-	size_t realBufferSize = _bufferSize;
+-	const int byteAlignment = 8;
+-	const size_t remainder = _bufferSize % byteAlignment;
+-
+-	if (remainder != 0)
+-		realBufferSize = _bufferSize + byteAlignment - remainder;
+-
+-	const size_t tempInUseStart = m_inUseStartOffset;
+-
+-	const size_t remaining = tempInUseStart > m_inUseEndOffset || m_full ?
+-		static_cast<size_t>(tempInUseStart - m_inUseEndOffset) :
+-		m_poolBuffer.size() - m_inUseEndOffset + tempInUseStart;
+-
+-	bool isValid = remaining >= realBufferSize;
+-
+-	size_t startOffset = 0;
+-
+-	// We have determined that it fits
+-	if (isValid) {
+-
+-		// We don't want to split data between the end of the ring buffer and the start
+-		// Re-check buffer size if we are going to start at the beginning of the ring buffer
+-		if (m_inUseEndOffset + realBufferSize > m_poolBuffer.size()) {
+-			isValid = realBufferSize < tempInUseStart || tempInUseStart == m_inUseEndOffset;
+-
+-			if (isValid) {
+-				startOffset = 0;
+-				m_inUseEndOffset = realBufferSize;
+-			} else {
+-				{
+-					std::unique_lock<std::mutex> lock(m_mutex);
+-					m_condition.wait(lock, [this, realBufferSize] {
+-						const size_t tempInUseStartLocal = m_inUseStartOffset;
+-						return realBufferSize < tempInUseStartLocal ||
+-							   tempInUseStartLocal == m_inUseEndOffset;
+-					});
+-				}
+-				return createPoolBuffer(_buffer, _bufferSize);
+-			}
+-		} else {
+-			startOffset = m_inUseEndOffset;
+-			m_inUseEndOffset += realBufferSize;
+-		}
+-	} else {
+-		// Wait until enough space is avalable
+-		{
+-			if (realBufferSize > m_maxBufferPoolSize) {
+-				std::stringstream errorString;
+-				errorString << " Attempted to create buffer of invalid size, size=" << realBufferSize << ", max_size=" << m_maxBufferPoolSize;
+-				LOG(LOG_ERROR, errorString.str().c_str());
+-				throw std::runtime_error(errorString.str().c_str());
+-			}
+-
+-			std::unique_lock<std::mutex> lock(m_mutex);
+-			size_t poolBufferSize = m_poolBuffer.size();
+-			if (m_poolBuffer.size() < realBufferSize) {
+-				std::stringstream logString;
+-				logString << " Increasing buffer size from " << m_poolBuffer.size() << " to " << realBufferSize;
+-				LOG(LOG_VERBOSE, logString.str().c_str());
+-				poolBufferSize = realBufferSize;
+-			}
+-
+-			m_condition.wait(lock, [this, realBufferSize, poolBufferSize] {
+-				const size_t tempInUseStartLocal = m_inUseStartOffset;
+-				const size_t remainingLocal =
+-					tempInUseStartLocal > m_inUseEndOffset || m_full ? static_cast<size_t>(
+-						tempInUseStartLocal - m_inUseEndOffset) :
+-					poolBufferSize - m_inUseEndOffset + tempInUseStartLocal;
+-
+-				return remainingLocal >= realBufferSize;
+-			});
+-
+-			// Resize afterwards, we don't want to lose the validity of pointers
+-			// pointing at the old data, also wait until the memory pool is empty,
+-			// we don't want anyone point to the old allocation.
+-			if (m_poolBuffer.size() < realBufferSize) {
+-
+-				const size_t tempInUseStartLocal = m_inUseStartOffset;
+-				const size_t remainingLocal =
+-					tempInUseStartLocal > m_inUseEndOffset || m_full ? static_cast<size_t>(
+-						tempInUseStartLocal - m_inUseEndOffset) :
+-					poolBufferSize - m_inUseEndOffset + tempInUseStartLocal;
+-
+-				if (remainingLocal != realBufferSize) {
+-					m_condition.wait(lock, [this, realBufferSize, poolBufferSize] {
+-						const size_t tempInUseStartLocal = m_inUseStartOffset;
+-						const size_t remainingLocal =
+-							tempInUseStartLocal > m_inUseEndOffset || m_full ? static_cast<size_t>(
+-								tempInUseStartLocal - m_inUseEndOffset) :
+-							poolBufferSize - m_inUseEndOffset + tempInUseStartLocal;
+-
+-						return remainingLocal == realBufferSize;
+-						});
+-				}
+-
+-				m_poolBuffer.resize(realBufferSize);
+-			}
++	if (m_liveBuffers == 0) {
++		m_inUseStartOffset = 0;
++		m_inUseEndOffset = 0;
++		_offset = 0;
++		return _size < m_poolBuffer.size();
++	}
++
++	if (m_inUseEndOffset > m_inUseStartOffset) {
++		if (m_poolBuffer.size() - m_inUseEndOffset >= _size) {
++			_offset = m_inUseEndOffset;
++			return true;
+ 		}
++		// Data is never split between the end and the start of the ring
++		_offset = 0;
++		return _size < m_inUseStartOffset;
++	}
++
++	_offset = m_inUseEndOffset;
++	return _size < m_inUseStartOffset - m_inUseEndOffset;
++}
+ 
+-		return createPoolBuffer(_buffer, _bufferSize);
++PoolBufferPointer RingBufferPool::createPoolBuffer(const char* _buffer, size_t _bufferSize)
++{
++	const size_t byteAlignment = 8;
++	// At least one unit, so that a live buffer always moves the end
++	const size_t realBufferSize = std::max(byteAlignment, (_bufferSize + byteAlignment - 1) / byteAlignment * byteAlignment);
++
++	if (realBufferSize > m_maxBufferPoolSize) {
++		std::stringstream errorString;
++		errorString << " Attempted to create buffer of invalid size, size=" << realBufferSize << ", max_size=" << m_maxBufferPoolSize;
++		LOG(LOG_ERROR, errorString.str().c_str());
++		throw std::runtime_error(errorString.str().c_str());
+ 	}
+ 
+-	std::copy_n(_buffer, _bufferSize, &m_poolBuffer[startOffset]);
++	size_t offset = 0;
++	{
++		std::unique_lock<std::mutex> lock(m_mutex);
+ 
+-	m_full = m_inUseEndOffset == tempInUseStart;
++		if (realBufferSize >= m_poolBuffer.size()) {
++			// Resizing moves the memory: only when nobody points into it
++			m_condition.wait(lock, [this] { return m_liveBuffers == 0; });
++			m_poolBuffer.resize(realBufferSize * 2);
++		}
+ 
+-	return PoolBufferPointer(startOffset, _bufferSize, realBufferSize, isValid);
++		m_condition.wait(lock, [this, realBufferSize, &offset] { return findSpace(realBufferSize, offset); });
++		m_inUseEndOffset = offset + realBufferSize;
++		++m_liveBuffers;
++	}
++
++	// The range is reserved and the consumer does not know it yet
++	if (_bufferSize != 0)
++		std::copy_n(_buffer, _bufferSize, m_poolBuffer.data() + offset);
++
++	return PoolBufferPointer(offset, _bufferSize, realBufferSize, true);
+ }
+ 
+ const char* RingBufferPool::getBufferFromPool(PoolBufferPointer _poolBufferPointer)
+ {
+-	if (!_poolBufferPointer.isValid()) {
++	if (!_poolBufferPointer.isValid())
+ 		return nullptr;
+-	} else {
+-		std::unique_lock<std::mutex> lock(m_mutex);
+-		return m_poolBuffer.data() + _poolBufferPointer.m_offset;
+-	}
++	return m_poolBuffer.data() + _poolBufferPointer.m_offset;
+ }
+ 
+ void RingBufferPool::removeBufferFromPool(PoolBufferPointer _poolBufferPointer)
+@@ -187,7 +133,7 @@ void RingBufferPool::removeBufferFromPool(PoolBufferPointer _poolBufferPointer)
+ 	if (_poolBufferPointer.isValid()) {
+ 		std::unique_lock<std::mutex> lock(m_mutex);
+ 		m_inUseStartOffset = _poolBufferPointer.m_offset + _poolBufferPointer.m_realSize;
+-		m_full = false;
++		--m_liveBuffers;
+ 		m_condition.notify_one();
+ 	}
+ }
+diff --git a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/RingBufferPool.h b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/RingBufferPool.h
+index b14c943..775e866 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/RingBufferPool.h
++++ b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/RingBufferPool.h
+@@ -48,12 +48,14 @@ public:
+ 	void removeBufferFromPool(PoolBufferPointer _poolBufferPointer);
+ 
+ private:
+-	std::atomic<size_t> m_inUseStartOffset;
+-	std::atomic<size_t> m_inUseEndOffset;
++	bool findSpace(size_t _size, size_t& _offset);
++
++	size_t m_inUseStartOffset;
++	size_t m_inUseEndOffset;
++	size_t m_liveBuffers;
+ 	std::vector<char> m_poolBuffer;
+ 	std::mutex m_mutex;
+-	std::atomic<bool> m_full;
+-	std::condition_variable_any m_condition;
++	std::condition_variable m_condition;
+ 	size_t m_maxBufferPoolSize;
+ 	static const size_t m_startBufferPoolSize = 1024 * 1024 * 10;
+ };
+diff --git a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/fastsync.h b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/fastsync.h
+new file mode 100644
+index 0000000..33d0e94
+--- /dev/null
++++ b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/fastsync.h
+@@ -0,0 +1,87 @@
++/* Hand-off between two threads for work that comes many times per frame: the waiting side spins for a while and then sleeps on a
++ * condition variable. The kernel is only involved when somebody really sleeps. */
++#ifndef FASTSYNC_H
++#define FASTSYNC_H
++
++#include <atomic>
++#include <stdint.h>
++#include <emmintrin.h>
++#ifdef _WIN32
++#include <windows.h>
++#include <x86intrin.h>
++#else
++#include <pthread.h>
++#include <x86intrin.h>
++#endif
++
++class FastCounter
++{
++	std::atomic<uint32_t> _value;
++	std::atomic<uint32_t> _sleepers;
++#ifdef _WIN32
++	SRWLOCK _lock;
++	CONDITION_VARIABLE _cond;
++	void Lock() { AcquireSRWLockExclusive(&_lock); }
++	void Unlock() { ReleaseSRWLockExclusive(&_lock); }
++	void Sleep_() { SleepConditionVariableSRW(&_cond, &_lock, INFINITE, 0); }
++	void WakeAll() { WakeAllConditionVariable(&_cond); }
++#else
++	pthread_mutex_t _lock;
++	pthread_cond_t _cond;
++	void Lock() { pthread_mutex_lock(&_lock); }
++	void Unlock() { pthread_mutex_unlock(&_lock); }
++	void Sleep_() { pthread_cond_wait(&_cond, &_lock); }
++	void WakeAll() { pthread_cond_broadcast(&_cond); }
++#endif
++
++public:
++	FastCounter() : _value(0), _sleepers(0)
++	{
++#ifdef _WIN32
++		InitializeSRWLock(&_lock);
++		InitializeConditionVariable(&_cond);
++#else
++		pthread_mutex_init(&_lock, NULL);
++		pthread_cond_init(&_cond, NULL);
++#endif
++	}
++
++	uint32_t Get() const { return _value.load(std::memory_order_acquire); }
++
++	void Increment()
++	{
++		_value.fetch_add(1); // full barrier: a sleeper either sees the new value or is seen here
++		if (_sleepers.load() != 0)
++		{
++			Lock();
++			WakeAll();
++			Unlock();
++		}
++	}
++
++	// Returns when the value differs from old
++	uint32_t WaitChange(const uint32_t old, const uint64_t spinCycles)
++	{
++		uint32_t v = Get();
++		if (v != old)
++			return v;
++		const uint64_t start = __rdtsc();
++		do
++		{
++			for (int i = 0; i < 16; i++)
++				_mm_pause();
++			v = Get();
++			if (v != old)
++				return v;
++		} while (__rdtsc() - start < spinCycles);
++		Lock();
++		_sleepers.fetch_add(1);
++		while ((v = _value.load()) == old)
++			Sleep_();
++		_sleepers.fetch_sub(1);
++		Unlock();
++		return v;
++	}
++};
++
++#endif
+diff --git a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Command.cpp b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Command.cpp
+index f8241fc..f3510ce 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Command.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Command.cpp
+@@ -33,7 +33,8 @@ namespace opengl {
+ 
+ 	void OpenGlCommand::performCommand()
+ 	{
+-		std::unique_lock<std::mutex> lock(m_condvarMutex);
++		// Nobody touches the command until it is no longer in use. Only synced commands have a waiting
++		// game thread; the others must not hold it up.
+ 		performCommandSingleThreaded();
+ 		if (m_synced) {
+ #ifdef GL_DEBUG
+@@ -43,20 +44,18 @@ namespace opengl {
+ 				LOG(LOG_ERROR, errorString.str().c_str());
+ 			}
+ #endif
+-			m_executed = true;
+-			m_condition.notify_all();
++			m_executed.Increment();
+ 		}
+ 	}
+ 
+ 	void OpenGlCommand::waitOnCommand()
+ 	{
+-		std::unique_lock<std::mutex> lock(m_condvarMutex);
++		if (!m_synced)
++			return;
+ 
+-		if (m_synced && !m_executed) {
+-			m_condition.wait(lock, [this] { return m_executed; });
+-		}
+-
+-		m_executed = false;
++		// About 0.2 ms of spinning before the thread sleeps
++		m_executed.WaitChange(m_waitedFor, 400000);
++		++m_waitedFor;
+ 	}
+ #ifdef GL_DEBUG
+ 	std::string OpenGlCommand::getFunctionName()
+@@ -66,7 +65,7 @@ namespace opengl {
+ #endif
+ 	OpenGlCommand::OpenGlCommand(bool _synced, bool _logIfSynced, const std::string &_functionName,
+ 		bool _isGlCommand) :
+-		m_synced(_synced), m_executed(false)
++		m_synced(_synced), m_waitedFor(0)
+ #ifdef GL_DEBUG
+ 		, m_logIfSynced(_logIfSynced)
+ 		, m_functionName(std::move(_functionName))
+diff --git a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Command.h b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Command.h
+index c782074..f0252c6 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Command.h
++++ b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Command.h
+@@ -8,6 +8,7 @@
+ #include <condition_variable>
+ #include "opengl_ObjectPool.h"
+ #include "RingBufferPool.h"
++#include "fastsync.h"
+ 
+ namespace opengl {
+ 
+@@ -51,9 +52,9 @@ namespace opengl {
+ #endif
+ 
+ 	private:
+-		std::atomic<bool> m_synced;
+-		bool m_executed;
+-		std::mutex m_condvarMutex;
+-		std::condition_variable m_condition;
++		const bool m_synced;
++		// Counts the executions of a synced command and those the game thread has waited for
++		FastCounter m_executed;
++		uint32_t m_waitedFor;
+ 	};
+ }
+diff --git a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_ObjectPool.cpp b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_ObjectPool.cpp
+index e8b402a..d41601e 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_ObjectPool.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_ObjectPool.cpp
+@@ -9,12 +9,12 @@ namespace opengl {
+ 
+ 	bool PoolObject::isInUse()
+ 	{
+-		return m_inUse;
++		return m_inUse.load(std::memory_order_acquire);
+ 	}
+ 
+ 	void PoolObject::setInUse(bool _inUse)
+ 	{
+-		m_inUse = _inUse;
++		m_inUse.store(_inUse, std::memory_order_release);
+ 	}
+ 
+ 	int PoolObject::getPoolId()
+diff --git a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_ObjectPool.h b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_ObjectPool.h
+index 9ab93d8..83c7cab 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_ObjectPool.h
++++ b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_ObjectPool.h
+@@ -2,6 +2,7 @@
+ 
+ #include <memory>
+ #include <vector>
++#include <atomic>
+ 
+ 
+ namespace opengl {
+@@ -23,7 +24,8 @@ namespace opengl {
+ 		void setObjectId(int _objectId);
+ 	private:
+ 
+-		bool m_inUse;
++		// Released by the graphics thread, taken again by the game thread
++		std::atomic<bool> m_inUse;
+ 		int m_poolId;
+ 		int m_objectId;
+ 	};
+diff --git a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_WrappedFunctions.cpp b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_WrappedFunctions.cpp
+index de8b194..c237b9d 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_WrappedFunctions.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_WrappedFunctions.cpp
+@@ -2,8 +2,6 @@
+ 
+ namespace opengl {
+ 
+-	std::vector<char> GlDrawArraysUnbufferedCommand::m_attribsData(2 * 1024 * 1024, 0);
+-	std::vector<char> GlDrawElementsUnbufferedCommand::m_attribsData(2 * 1024 * 1024, 0);
+ 	GLenum GlMapBufferRangeWriteAsyncCommand::m_targetTemp;
+ 	GLintptr GlMapBufferRangeWriteAsyncCommand::m_offsetTemp;
+ 	GLsizeiptr GlMapBufferRangeWriteAsyncCommand::m_lengthTemp;
+@@ -15,6 +13,8 @@ namespace opengl {
+ 	const void* GlVertexAttribPointerManager::smallestDataPtr = nullptr;
+ 	std::unordered_map<int, GlVertexAttribPointerManager::VertexAttributeData> GlVertexAttribPointerManager::m_vertexAttributePointersRender;
+ 	const void* GlVertexAttribPointerManager::smallestDataPtrRender = nullptr;
++	bool GlVertexAttribPointerManager::m_baseChangedRender = false;
++	std::vector<char> GlVertexAttribPointerManager::m_verticesRender(2 * 1024 * 1024, 0);
+ 	std::unordered_map<GLenum, GLuint> GlBindBufferCommand::m_boundBuffersRender;
+ 	std::unordered_map<GLenum, GLuint> GlBindBufferCommand::m_boundBuffers;
+ 	GLuint GlReadPixelsAsyncCommand::m_readPixelsBoundBuffer = 0;
+diff --git a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_WrappedFunctions.h b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_WrappedFunctions.h
+index 58cf319..a548e3f 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_WrappedFunctions.h
++++ b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_WrappedFunctions.h
+@@ -901,6 +901,36 @@ public:
+ 		return reinterpret_cast<const char*>(smallestDataPtrRender);
+ 	}
+ 
++	// Client side vertices for glDrawArrays and glDrawElements. Every enabled attribute points into
++	// this buffer, at its distance from the smallest enabled pointer, so all of them have to move
++	// when that smallest pointer changes.
++	static void applyPointersRender()
++	{
++		const bool moved = m_baseChangedRender;
++		m_baseChangedRender = false;
++		for (auto& data : m_vertexAttributePointersRender) {
++			VertexAttributeData& attribute = data.second;
++			// A disabled attribute has to follow as well, as soon as it is enabled again
++			attribute.m_updated |= moved;
++			if (!attribute.m_enabled || attribute.m_pointer == nullptr || !attribute.m_updated)
++				continue;
++			const ptrdiff_t offset = reinterpret_cast<const char*>(attribute.m_pointer) - getSmallestPtrRender();
++			ptrVertexAttribPointer(attribute.m_index, attribute.m_size, attribute.m_type, attribute.m_normalized,
++				attribute.m_stride, reinterpret_cast<const GLvoid*>(m_verticesRender.data() + offset));
++			attribute.m_updated = false;
++		}
++	}
++
++	// Call before applyPointersRender: growing moves the buffer
++	static void copyVerticesRender(const char* _data, size_t _size)
++	{
++		if (_size > m_verticesRender.size()) {
++			m_verticesRender.resize(_size * 2);
++			m_baseChangedRender = true;
++		}
++		std::copy_n(_data, _size, m_verticesRender.begin());
++	}
++
+ 	static void enableVertexAttributeIndex(unsigned int index)
+ 	{
+ 		VertexAttributeData& attributeData = m_vertexAttributePointers[index];
+@@ -950,6 +980,7 @@ public:
+ private:
+ 	static void updatedSmallestPtrRender()
+ 	{
++		const void* previous = smallestDataPtrRender;
+ 		smallestDataPtrRender = nullptr;
+ 
+ 		for (auto& data : m_vertexAttributePointersRender) {
+@@ -957,6 +988,8 @@ private:
+ 				smallestDataPtrRender = data.second.m_pointer;
+ 			}
+ 		}
++		if (smallestDataPtrRender != previous)
++			m_baseChangedRender = true;
+ 	}
+ 
+ 	static void updatedSmallestPtr()
+@@ -972,6 +1005,8 @@ private:
+ 
+ 	static std::unordered_map<int, VertexAttributeData> m_vertexAttributePointersRender;
+ 	static const void* smallestDataPtrRender;
++	static bool m_baseChangedRender;
++	static std::vector<char> m_verticesRender;
+ 
+ 	static std::unordered_map<int, VertexAttributeData> m_vertexAttributePointers;
+ 	static const void* smallestDataPtr;
+@@ -1035,21 +1070,9 @@ public:
+ 
+ 	void commandToExecute() override
+ 	{
+-		auto& vertexAttributes = GlVertexAttribPointerManager::getVertexAttributesRender();
+-
+-		for (auto& data : vertexAttributes) {
+-			if (data.second.m_updated && data.second.m_enabled) {
+-
+-				auto ptrOffset = static_cast<unsigned long>(reinterpret_cast<const char*>(data.second.m_pointer) -
+-					GlVertexAttribPointerManager::getSmallestPtrRender());
+-				ptrVertexAttribPointer(data.second.m_index, data.second.m_size, data.second.m_type, data.second.m_normalized,
+-					data.second.m_stride, reinterpret_cast<const GLvoid*>(m_attribsData.data() + ptrOffset));
+-				data.second.m_updated = false;
+-			}
+-		}
+-
+ 		const char* data = OpenGlCommand::m_ringBufferPool.getBufferFromPool(m_data);
+-		std::copy_n(data, m_data.getSize(), m_attribsData.begin());
++		GlVertexAttribPointerManager::copyVerticesRender(data, m_data.getSize());
++		GlVertexAttribPointerManager::applyPointersRender();
+ 		ptrDrawArrays(m_mode, m_first, m_count);
+ 		OpenGlCommand::m_ringBufferPool.removeBufferFromPool(m_data);
+ 	}
+@@ -1067,7 +1090,6 @@ private:
+ 	GLint m_first;
+ 	GLsizei m_count;
+ 	PoolBufferPointer m_data;
+-	static std::vector<char> m_attribsData;
+ };
+ 
+ class GlGetErrorCommand : public OpenGlCommand
+@@ -1119,20 +1141,9 @@ public:
+ 
+ 	void commandToExecute() override
+ 	{
+-		auto& vertexAttributes = GlVertexAttribPointerManager::getVertexAttributesRender();
+-
+-		for (auto& data : vertexAttributes) {
+-			if (data.second.m_updated && data.second.m_enabled) {
+-				auto ptrOffset = static_cast<unsigned long>(reinterpret_cast<const char*>(data.second.m_pointer) -
+-					GlVertexAttribPointerManager::getSmallestPtrRender());
+-				ptrVertexAttribPointer(data.second.m_index, data.second.m_size, data.second.m_type, data.second.m_normalized,
+-					data.second.m_stride, reinterpret_cast<const GLvoid*>(m_attribsData.data() + ptrOffset));
+-				data.second.m_updated = false;
+-			}
+-		}
+-
+ 		const char* data = OpenGlCommand::m_ringBufferPool.getBufferFromPool(m_data);
+-		std::copy_n(data, m_data.getSize(), m_attribsData.begin());
++		GlVertexAttribPointerManager::copyVerticesRender(data, m_data.getSize());
++		GlVertexAttribPointerManager::applyPointersRender();
+ 		ptrDrawElements(m_mode, m_count, m_type, OpenGlCommand::m_ringBufferPool.getBufferFromPool(m_indices));
+ 		OpenGlCommand::m_ringBufferPool.removeBufferFromPool(m_data);
+ 		OpenGlCommand::m_ringBufferPool.removeBufferFromPool(m_indices);
+@@ -1154,7 +1165,6 @@ private:
+ 	GLenum m_type;
+ 	PoolBufferPointer m_indices;
+ 	PoolBufferPointer m_data;
+-	static std::vector<char> m_attribsData;
+ };
+ 
+ class GlLineWidthCommand : public OpenGlCommand
+diff --git a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Wrapper.cpp b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Wrapper.cpp
+index ab7bca3..bc9c122 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Wrapper.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Wrapper.cpp
+@@ -18,7 +18,7 @@ namespace opengl {
+ 
+ 	bool FunctionWrapper::m_threaded_wrapper = false;
+ 	bool FunctionWrapper::m_shutdown = false;
+-	int FunctionWrapper::m_swapBuffersQueued = 0;
++	std::atomic<int> FunctionWrapper::m_swapBuffersQueued(0);
+ 	bool FunctionWrapper::m_fastVertexAttributes = false;
+ 	std::thread FunctionWrapper::m_commandExecutionThread;
+ 	std::mutex FunctionWrapper::m_condvarMutex;
+@@ -365,7 +365,7 @@ namespace opengl {
+ 				executeCommand(GlDrawArraysCommand::get(mode, first, count));
+ 			} else {
+ 				const char* ptr = GlVertexAttribPointerManager::getSmallestPtr();
+-				PoolBufferPointer buffer = OpenGlCommand::m_ringBufferPool.createPoolBuffer(ptr, (count + 1)*GlVertexAttribPointerManager::getStride());
++				PoolBufferPointer buffer = OpenGlCommand::m_ringBufferPool.createPoolBuffer(ptr, size_t(first + count)*GlVertexAttribPointerManager::getStride());
+ 				executeCommand(GlDrawArraysUnbufferedCommand::get(mode, first, count, buffer));
+ 			}
+ 		} else {
+@@ -1578,9 +1578,10 @@ namespace opengl {
+ 
+ 	void FunctionWrapper::ReduceSwapBuffersQueued()
+ 	{
+-		--m_swapBuffersQueued;
+-
+-		if (m_swapBuffersQueued <= MAX_SWAP) {
++		// With the lock, or the game thread misses the signal between its check and its wait, and both
++		// threads wait for each other for good
++		std::unique_lock<std::mutex> lock(m_condvarMutex);
++		if (--m_swapBuffersQueued <= MAX_SWAP) {
+ 			m_condition.notify_all();
+ 		}
+ 	}
+diff --git a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Wrapper.h b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Wrapper.h
+index f433259..c37610a 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Wrapper.h
++++ b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Wrapper.h
+@@ -4,6 +4,7 @@
+ #include "readerwriterqueue.h"
+ #include "opengl_WrappedFunctions.h"
+ #include "opengl_Command.h"
++#include <atomic>
+ #include <thread>
+ #include <map>
+ 
+@@ -30,7 +31,7 @@ namespace opengl {
+ 
+ 		static bool m_threaded_wrapper;
+ 		static bool m_shutdown;
+-		static int m_swapBuffersQueued;
++		static std::atomic<int> m_swapBuffersQueued; // counted up by the game thread, down by the graphics thread
+ 		static bool m_fastVertexAttributes;
+ 		static std::thread m_commandExecutionThread;
+ 		static std::mutex m_condvarMutex;
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index 4a9f129..50f0f96 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -445,6 +445,15 @@ static void emu_step_initialize(void)
+     plugin_connect_all();
+ }
+ 
++// The stack of the emulation or command loop coroutine, 8 MB. It was never given back, so that a
++// frontend that keeps running lost up to 16 MB with every game. Never call it from the coroutine.
++static void delete_game_thread(void)
++{
++    if (game_thread)
++        co_delete(game_thread);
++    game_thread = NULL;
++}
++
+ static void* EmuThreadFunction(void* param)
+ {
+     uint32_t netplay_port = 0;
+@@ -725,6 +734,7 @@ void retro_init(void)
+         initializing = true;
+ 
+         retro_thread = co_active();
++        delete_game_thread();
+         game_thread = co_create(65536 * sizeof(void*) * 16, (void (*)(void))EmuThreadFunction);
+     }
+ 
+@@ -748,6 +758,7 @@ void retro_deinit(void)
+ 
+     CoreShutdown();
+     deinit_audio_libretro();
++    delete_game_thread();
+ 
+     if (perf_cb.perf_log)
+         perf_cb.perf_log();
+@@ -1878,8 +1889,11 @@ static bool retro_init_vulkan(void)
+ #endif
+ }
+ 
++void sampler_start(void);
++void sampler_stop(void);
+ bool retro_load_game(const struct retro_game_info *game)
+ {
++   sampler_start();
+     char* gamePath;
+     char* newPath;
+ 
+@@ -1956,6 +1970,7 @@ bool retro_load_game(const struct retro_game_info *game)
+     {
+        initializing = true;
+        retro_thread = co_active();
++       delete_game_thread();
+        game_thread = co_create(65536 * sizeof(void*) * 16, gln64_thr_gl_invoke_command_loop);
+     }
+ 
+@@ -2009,6 +2024,7 @@ bool retro_load_game(const struct retro_game_info *game)
+ 
+ void retro_unload_game(void)
+ {
++   sampler_stop();
+     if(current_rdp_type == RDP_PLUGIN_GLIDEN64 && EnableThreadedRenderer)
+     {
+        environ_clear_thread_waits_cb(1, NULL);

@@ -1,0 +1,28 @@
+name: Cores for the One S
+on:
+  push:
+    branches: [cores, "cores-*"]
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {k: ds, n: ds, s: "off"}
+          - {k: ds, n: dsprof, s: prof}
+          - {k: n64, n: n64, s: "off"}
+          - {k: n64, n: n64prof, s: prof}
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update -q && sudo apt-get install -y -q g++-mingw-w64-x86-64-posix gcc-mingw-w64-x86-64-posix nasm libgles-dev libegl-dev >/dev/null
+      - run: bash build.sh ${{ matrix.k }} ${{ matrix.n }} ${{ matrix.s }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.n }}
+          path: out/
+          retention-days: 30
