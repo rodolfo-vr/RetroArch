@@ -1,7 +1,6 @@
 name: Cores for the One S
 on:
-  push:
-    branches: [cores, "cores-*"]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
