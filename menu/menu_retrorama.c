@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include <compat/strl.h>
+#include <encodings/utf.h>
 #include <features/features_cpu.h>
 #include <file/file_path.h>
 #include <retro_atomic.h>
@@ -133,7 +134,11 @@ static uintptr_t rr_tex_get(const char *name)
    int i;
    for (i = 0; i < RR_TEX && rr_tex[i].name[0]; i++)
       if (string_is_equal(rr_tex[i].name, name))
-         return GFX_SURFACE_HANDLE(rr_tex[i].s);
+      {
+         /* taken once: the main thread may empty the table meanwhile */
+         gfx_surface_t *s = *(gfx_surface_t * volatile *)&rr_tex[i].s;
+         return GFX_SURFACE_HANDLE(s);
+      }
    return 0;
 }
 
@@ -257,7 +262,7 @@ static void rr_named(void *userdata, const char *line)
    {
       if (rr_p.sel < rr_p.num)
       {
-         strlcpy(rr_p.p[rr_p.sel].name, line, sizeof(rr_p.p[0].name));
+         utf8cpy(rr_p.p[rr_p.sel].name, sizeof(rr_p.p[0].name), line, RETRORAMA_NAME_CHARS);
          retrorama_profile_save(&rr_p.p[rr_p.sel]);
       }
       else
@@ -267,9 +272,14 @@ static void rr_named(void *userdata, const char *line)
             retrorama_profile_set(id);
       }
       {
-         int sel = rr_p.sel;
+         /* by its id: a new profile need not be the last one of the list */
+         char id[64];
+         int i;
+         strlcpy(id, rr_p.sel < rr_p.num ? rr_p.p[rr_p.sel].id : retrorama_profile_id(), sizeof(id));
          rr_open(rr_p.page);
-         rr_p.sel = sel < rr_p.num ? sel : rr_p.num - 1;
+         for (i = 0; i < rr_p.num; i++)
+            if (string_is_equal(rr_p.p[i].id, id))
+               rr_p.sel = i;
          rr_publish();
       }
    }
@@ -294,7 +304,10 @@ bool menu_retrorama_action(enum menu_action action, bool on_main)
    if (rr_p.page == RR_NONE)
    {
       char root[DIR_MAX_LENGTH];
-      if (!on_main || action != MENU_ACTION_SEARCH || !retrorama_root(root, sizeof(root)))
+      /* Not over a game: its saves would stay with one player, its achievements go to the other */
+      if (     !on_main || action != MENU_ACTION_SEARCH
+            || (runloop_get_flags() & RUNLOOP_FLAG_CORE_RUNNING)
+            || !retrorama_root(root, sizeof(root)))
          return false;
       rr_hurry = true; /* asked for in the menu: no title first */
       menu_title_render(true, true);

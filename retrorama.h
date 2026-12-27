@@ -65,6 +65,7 @@ bool retrorama_server_call(const rc_api_request_t *request,
 /* ---- for the menu ---- */
 
 #define RETRORAMA_AVATARS 9
+#define RETRORAMA_NAME_CHARS 16 /* wider ones would leave their card */
 #define RETRORAMA_RANKS 12
 #define RETRORAMA_RANK_ALL 0xffffffffu
 

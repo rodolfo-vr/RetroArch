@@ -12,6 +12,7 @@
 
 #include "../gfx/font_driver.h"
 #include "../gfx/gfx_display.h"
+#include "../gfx/gfx_surface.h"
 #include "../gfx/gfx_thumbnail.h"
 
 RETRO_BEGIN_DECLS
@@ -45,6 +46,8 @@ void menu_game_info_reset(void);
 void menu_game_info_stem(char *s, size_t len, const char *path);
 /* Main thread, each frame, page or not: frees what is no longer drawn. */
 void menu_game_info_tick(void);
+/* Main thread. Gives up a picture the drawing thread may still hold: it goes half a second later. */
+void menu_game_info_retire(gfx_surface_t **slot);
 /* The video driver goes: its textures go with it, at once. */
 void menu_game_info_context_destroy(void);
 /* Is there a record for the selected game? */

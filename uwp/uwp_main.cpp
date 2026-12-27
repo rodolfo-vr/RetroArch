@@ -54,6 +54,7 @@
 #include "../frontend/frontend.h"
 #include "../input/input_keymaps.h"
 #include "../verbosity.h"
+#include "../autosave.h"
 #include "../command.h"
 #include "../runloop.h"
 #include "../tasks/task_content.h"
@@ -367,6 +368,15 @@ static void uwp_check_suspend_save(void)
       return;
    settings = config_get_ptr();
    start    = cpu_features_get_time_usec();
+   /* The game's own save first, whatever is set for the automatic state: the app may be
+    * ended in the background, and what was saved in the game since the last autosave with it */
+   if (runloop_content_loaded() && !task_content_is_loading())
+   {
+      /* its thread writes through the same temporary file: not both at once */
+      autosave_deinit();
+      command_event(CMD_EVENT_SAVE_FILES, NULL);
+      command_event(CMD_EVENT_AUTOSAVE_INIT, NULL);
+   }
    if (     settings && settings->bools.savestate_auto_save
          && runloop_content_loaded() && !task_content_is_loading())
    {

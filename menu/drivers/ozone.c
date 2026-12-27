@@ -549,6 +549,8 @@ enum ozone_handle_flags2
 };
 
 #define KINO_TILES 24
+#define KINO_GAMES 2048 /* rows of a mixed list that name their system */
+#define KINO_SYSTEMS 32
 
 struct ozone_handle
 {
@@ -637,7 +639,12 @@ struct ozone_handle
    uint8_t kino_tile_num; /* the menu over a game as tiles, 0: as a list */
    uint8_t kino_tile[KINO_TILES];      /* entry of each tile */
    uint8_t kino_tile_kind[KINO_TILES]; /* row of kino_tile_kinds */
-   bool kino_mixed;       /* a list with games of several systems: each row names its own */
+   /* A list with games of several systems: each row names its own. A copy, because the drawing
+    * thread asks for it and the main thread may let the playlist go meanwhile. */
+   bool kino_mixed;
+   uint8_t kino_game[KINO_GAMES];         /* row of the two below + 1 */
+   char kino_game_db[KINO_SYSTEMS][80];
+   char kino_game_name[KINO_SYSTEMS][64];
 
    size_t categories_selection_ptr; /* active tab id  */
    size_t categories_active_idx_old;
@@ -3590,40 +3597,51 @@ static const menu_system_style_t *ozone_kino_tab(const ozone_handle_t *ozone, si
    return NULL;
 }
 
+/* Which system the game at @idx of a mixed list is for, -1: not known */
+static int ozone_kino_game(const ozone_handle_t *ozone, size_t idx)
+{
+   return idx < KINO_GAMES ? (int)ozone->kino_game[idx] - 1 : -1;
+}
+
 /* The system of a game as the value of its row */
 static void ozone_kino_system(const ozone_handle_t *ozone, const file_list_t *list,
       size_t i, menu_entry_t *e)
 {
-   const struct playlist_entry *game = NULL;
-   const menu_system_style_t *style;
-   playlist_t *playlist;
+   int k;
    if (     !ozone->kino_mixed || *e->value
-         || list->list[i].type != FILE_TYPE_RPL_ENTRY
-         || !(playlist = playlist_get_cached())
-         || list->list[i].entry_idx >= playlist_size(playlist))
+         || list->list[i].type != FILE_TYPE_RPL_ENTRY)
       return;
-   playlist_get_index(playlist, list->list[i].entry_idx, &game);
-   if (game && game->db_name && (style = menu_system_style_find(game->db_name)))
-      strlcpy(e->value, style->name, sizeof(e->value));
+   if ((k = ozone_kino_game(ozone, list->list[i].entry_idx)) >= 0)
+      strlcpy(e->value, ozone->kino_game_name[k], sizeof(e->value));
 }
 
 /* Main thread, when a list is new */
-static bool ozone_kino_is_mixed(playlist_t *playlist)
+static bool ozone_kino_is_mixed(ozone_handle_t *ozone, playlist_t *playlist)
 {
-   size_t i, n       = playlist ? playlist_size(playlist) : 0;
-   const char *first = NULL;
-   for (i = 0; i < n; i++)
+   size_t i, n = playlist ? playlist_size(playlist) : 0;
+   int k, num  = 0;
+   memset(ozone->kino_game, 0, sizeof(ozone->kino_game));
+   for (i = 0; i < n && i < KINO_GAMES; i++)
    {
       const struct playlist_entry *game = NULL;
       playlist_get_index(playlist, i, &game);
       if (!game || !game->db_name || !*game->db_name)
          continue;
-      if (!first)
-         first = game->db_name;
-      else if (!string_is_equal(first, game->db_name))
-         return true;
+      for (k = 0; k < num; k++)
+         if (string_is_equal(ozone->kino_game_db[k], game->db_name))
+            break;
+      if (k == num)
+      {
+         const menu_system_style_t *style = menu_system_style_find(game->db_name);
+         if (num == KINO_SYSTEMS)
+            continue;
+         strlcpy(ozone->kino_game_db[k], game->db_name, sizeof(ozone->kino_game_db[0]));
+         strlcpy(ozone->kino_game_name[k], style ? style->name : "", sizeof(ozone->kino_game_name[0]));
+         num++;
+      }
+      ozone->kino_game[i] = (uint8_t)(k + 1);
    }
-   return false;
+   return num > 1;
 }
 
 /* A bar of light in the system's colour, with a bright edge on the left */
@@ -6767,14 +6785,10 @@ border_iterate:
          if (     ozone->kino_mixed && e->type == FILE_TYPE_RPL_ENTRY
                && ozone->categories_selection_ptr > ozone->system_tab_end)
          {
-            const struct playlist_entry *game = NULL;
-            ozone_node_t *db_node             = NULL;
-            playlist_t *playlist              = playlist_get_cached();
-
-            if (playlist && e->entry_idx < playlist_size(playlist))
-               playlist_get_index(playlist, e->entry_idx, &game);
-            if (     game && game->db_name && *game->db_name
-                  && (db_node = RHMAP_GET_STR(ozone->playlist_db_node_map, game->db_name))
+            ozone_node_t *db_node = NULL;
+            int k                 = ozone_kino_game(ozone, e->entry_idx);
+            if (     k >= 0
+                  && (db_node = RHMAP_GET_STR(ozone->playlist_db_node_map, ozone->kino_game_db[k]))
                   && GFX_SURFACE_HANDLE(db_node->icon))
                texture = GFX_SURFACE_HANDLE(db_node->icon);
          }
@@ -10257,7 +10271,8 @@ static void ozone_kino_tiles_render(ozone_handle_t *ozone)
                kind[num++] = (uint8_t)k;
             }
          }
-      if (kino_tile_kinds[kind[0]].id != MENU_ENUM_LABEL_RESUME_CONTENT)
+      if (     !num || kind[0] >= ARRAY_SIZE(kino_tile_kinds)
+            || kino_tile_kinds[kind[0]].id != MENU_ENUM_LABEL_RESUME_CONTENT)
          num = 0;
       /* It opens on the first tile, wherever it was left: the way to each is always the same */
       else if (ozone->kino_tile_since != menu_rest_opened())
@@ -11278,8 +11293,7 @@ static void ozone_kino_render(ozone_handle_t *ozone)
    {
       char file[64];
       char path[PATH_MAX_LENGTH];
-      gfx_surface_free(ozone->kino_art);
-      ozone->kino_art = NULL;
+      menu_game_info_retire(&ozone->kino_art);
       snprintf(file, sizeof(file), "art/%s.png", ozone->kino_art_want);
       menu_system_style_path(path, sizeof(path), file);
       gfx_surface_submit_path(gfx_surface_still(&ozone->kino_art,
@@ -13522,7 +13536,9 @@ static void ozone_kino_frame(ozone_handle_t *ozone, gfx_display_t *p_disp,
    unsigned width      = VIDEO_SCALE_W(video_dims);
    unsigned height     = VIDEO_SCALE_H(video_dims);
    uintptr_t base      = GFX_SURFACE_HANDLE(ozone->kino_base);
-   uintptr_t art       = GFX_SURFACE_HANDLE(ozone->kino_art);
+   /* taken once: the main thread may give it up meanwhile */
+   gfx_surface_t *pic  = *(gfx_surface_t * volatile *)&ozone->kino_art;
+   uintptr_t art       = GFX_SURFACE_HANDLE(pic);
    float alpha         = ozone->animations.alpha;
    bool art_wanted     = art && string_is_equal(ozone->kino_art_want,
          ozone->kino_art_shown);
@@ -14701,7 +14717,7 @@ static void ozone_populate_entries(
    else
       ozone->flags &= ~OZONE_FLAG_IS_PLAYLIST;
    ozone->kino_mixed = ozone_is_kino(ozone) && (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
-         && ozone_kino_is_mixed(playlist_get_cached());
+         && ozone_kino_is_mixed(ozone, playlist_get_cached());
 
    if (     !(ozone->flags & OZONE_FLAG_IS_PLAYLIST)
          && string_is_equal(label, MENU_ENUM_LABEL_PLAYLISTS_TAB_STR))

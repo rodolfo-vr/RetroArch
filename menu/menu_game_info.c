@@ -123,6 +123,11 @@ static void gi_retire(gfx_surface_t **slot)
    gi_old[k].since   = cpu_features_get_time_usec();
 }
 
+void menu_game_info_retire(gfx_surface_t **slot)
+{
+   gi_retire(slot);
+}
+
 static void gi_dir(char *s, size_t len, const char *sub)
 {
    char base[PATH_MAX_LENGTH];
@@ -323,17 +328,29 @@ static void gi_unload_skin(gi_dress_t *d)
 static bool gi_lookup(const char *file, const char *a, const char *b,
       char *out, size_t len)
 {
-   char path[PATH_MAX_LENGTH];
-   char sub[64];
-   void *buf   = NULL;
-   int64_t n   = 0;
+   /* Both files are small and asked for with every game: read once */
+   static struct { char file[32]; char *text; } kept[2];
+   char *buf   = NULL;
    bool found  = false;
    char *line;
-   snprintf(sub, sizeof(sub), "stil/%s", file);
-   gi_dir(path, sizeof(path), sub);
-   if (!path_is_valid(path) || !filestream_read_file(path, &buf, &n))
+   int i;
+   for (i = 0; i < 2 && kept[i].text && !string_is_equal(kept[i].file, file); i++);
+   if (i == 2)
       return false;
-   for (line = (char*)buf; line && *line && !found; )
+   if (!kept[i].text)
+   {
+      char path[PATH_MAX_LENGTH];
+      char sub[64];
+      int64_t n = 0;
+      snprintf(sub, sizeof(sub), "stil/%s", file);
+      gi_dir(path, sizeof(path), sub);
+      if (!path_is_valid(path) || !filestream_read_file(path, (void**)&kept[i].text, &n))
+         return false;
+      strlcpy(kept[i].file, file, sizeof(kept[i].file));
+   }
+   if (!(buf = strdup(kept[i].text)))
+      return false;
+   for (line = buf; line && *line && !found; )
    {
       char *next = strchr(line, '\n');
       char *tab;
@@ -1566,7 +1583,9 @@ static bool gi_dress_load(gi_dress_t *d, const char *art, const char *content, i
       {"a26",  "atari", "Atari - 2600"},
       {"a78",  "atari", "Atari - 7800"},
       {"lynx", "atari", "Atari - Lynx"}};
+   /* The game that loads is the one that rests under the menu later: its record is read once */
    static game_info_t g;
+   static char g_key[384];
    unsigned i;
    for (i = 0; i < ARRAY_SIZE(console); i++)
       if (string_is_equal(console[i].art, art))
@@ -1579,11 +1598,26 @@ static bool gi_dress_load(gi_dress_t *d, const char *art, const char *content, i
    gi_load_skin_name(d, console[i].skin);
    if (!*d->skin)
       return false;
-   memset(&g, 0, sizeof(g));
-   if (content && *content)
+   if (!content || !*content)
+   {
+      memset(&g, 0, sizeof(g));
+      g_key[0] = '\0';
+   }
+   else
    {
       char stem[256];
+      char key[384];
       menu_game_info_stem(stem, sizeof(stem), content);
+      snprintf(key, sizeof(key), "%s|%s", console[i].db, stem);
+      if (string_is_equal(key, g_key))
+      {
+         gi_load_runner(d, &g);
+         if (level)
+            *level = g.level;
+         return true;
+      }
+      strlcpy(g_key, key, sizeof(g_key));
+      memset(&g, 0, sizeof(g));
       gi_load_index(console[i].db);
       gi_read(&g, stem);
       if (!*gi_key) /* the page is not up: nobody else needs the file */
