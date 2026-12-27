@@ -100,7 +100,22 @@ dylib_t dylib_load(const char *path)
       relative_path += 2;
 
    path_wide = utf8_to_utf16_string_alloc(relative_path);
-   lib       = LoadPackagedLibrary(path_wide, 0);
+   lib       = NULL;
+   /* Developer build: a core anywhere on the disk, so that trying one does not need a new package. The desktop function is
+    * not in the headers for apps, but it is in the module that has LoadPackagedLibrary. */
+   if (relative_path == relative_path_abbrev && path_is_absolute(path))
+   {
+      typedef HMODULE (WINAPI *load_library_ex_t)(LPCWSTR, HANDLE, DWORD);
+      MEMORY_BASIC_INFORMATION mbi;
+      load_library_ex_t load = NULL;
+      if (VirtualQuery((LPCVOID)&LoadPackagedLibrary, &mbi, sizeof(mbi)))
+         load = (load_library_ex_t)GetProcAddress((HMODULE)mbi.AllocationBase, "LoadLibraryExW");
+      if (load)
+         lib = load(path_wide, NULL, 0);
+      RARCH_LOG("[lab] core outside of the package: %s, function %p, module %p, error %lu\n", path, (void*)load, (void*)lib, lib ? 0 : GetLastError());
+   }
+   if (!lib)
+      lib    = LoadPackagedLibrary(path_wide, 0);
    free(path_wide);
 #elif defined(LEGACY_WIN32_RUNTIME)
    dylib_t lib        = NULL;
