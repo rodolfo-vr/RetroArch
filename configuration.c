@@ -6440,6 +6440,17 @@ void config_set_defaults(settings_t *target)
       retroarch_ctl(RARCH_CTL_UNSET_BLOCK_CONFIG_READ, NULL);
 #endif
 
+#ifdef __WINRT__
+   /* Not in the configuration file (see settings_def_video_fullscreen.h). Without it the first video
+    * driver came up for 0x0 and a second one right after it, the slowest part of a start, twice; the
+    * system ends an app that takes too long until its window is active. */
+   if (is_running_on_xbox())
+   {
+      settings->uints.video_fullscreen_x = uwp_get_width();
+      settings->uints.video_fullscreen_y = uwp_get_height();
+   }
+#endif
+
 #ifdef HAVE_MENU
    first_initialized = false;
 #endif

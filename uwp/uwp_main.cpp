@@ -480,6 +480,9 @@ void App::OnActivated(CoreApplicationView const& applicationView, IActivatedEven
    uwp_get_refresh_rate();
    uwp_get_dpi();
 
+   retro_time_t start_time = cpu_features_get_time_usec();
+   retro_time_t main_time;
+   bool twice = false;
    if ((ret = rarch_main(argc, argv.data(), NULL)) != 0)
    {
       RARCH_ERR("[UWP] Init failed.\n");
@@ -487,6 +490,7 @@ void App::OnActivated(CoreApplicationView const& applicationView, IActivatedEven
       return;
    }
    m_initialized = true;
+   main_time     = cpu_features_get_time_usec();
 
    if (is_running_on_xbox())
    {
@@ -525,7 +529,12 @@ void App::OnActivated(CoreApplicationView const& applicationView, IActivatedEven
       }
       if (reset) /* Restart driver */
          command_event(CMD_EVENT_REINIT, NULL);
+      twice = reset;
    }
+   RARCH_LOG("[UWP] Start: %d ms, %d ms with the window%s.\n",
+         (int)((main_time - start_time) / 1000),
+         (int)((cpu_features_get_time_usec() - start_time) / 1000),
+         twice ? ", drivers started twice" : "");
 
    /* Run() won't start until the CoreWindow is activated. */
    CoreWindow::GetForCurrentThread().Activate();

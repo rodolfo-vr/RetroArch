@@ -4977,6 +4977,9 @@ static void *d3d11_gfx_init(const video_info_t* video)
    d3d11_frame_import_init(d3d11);
 #endif
    d3d11_views_publish(d3d11);
+#ifdef HAVE_D3D_SHADER_CACHE
+   d3d_shader_cache_flush();
+#endif
    return d3d11;
 
 error:

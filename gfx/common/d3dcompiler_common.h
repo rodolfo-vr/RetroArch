@@ -29,4 +29,11 @@ bool d3d_compile(const char* src, size_t len,
 
 bool d3d_compile_from_file(LPCWSTR filename, LPCSTR entrypoint, LPCSTR target, D3DBlob* out);
 
+/* Compiled shaders are kept, in memory and next to retroarch.cfg: on the Xbox every start of the app and
+ * of a game compiled the same ones again. Called when a driver is up: writes new ones, tells the log. */
+#if defined(__WINRT__) || defined(D3D_SHADER_CACHE_TEST)
+#define HAVE_D3D_SHADER_CACHE
+void d3d_shader_cache_flush(void);
+#endif
+
 #endif
