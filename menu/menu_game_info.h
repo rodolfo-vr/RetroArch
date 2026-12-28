@@ -35,6 +35,7 @@ typedef struct
    int bottom;                     /* above the footer */
    float alpha;
    bool band;                      /* the foot of the page belongs to the goals */
+   bool sign;                      /* the goals bring the sign of the box on the right */
 } menu_game_info_view_t;
 
 /* Main thread. Reads the record of a game when it is not the one shown already. */

@@ -28,6 +28,8 @@
 #define RR_CARDS 4
 #define RR_GOALS 8
 #define RR_CHALLENGES 4
+#define RR_MODS 12
+#define RR_ROWS 4 /* that fit into the box on the right */
 #define RR_TEX 128
 #define RR_TITLE_ROW 6
 
@@ -50,6 +52,9 @@ typedef struct
    int num_titles, title;
 } rr_page_t;
 
+/* Another version of the game: what is chosen, and how the lists call it */
+typedef struct { char name[48]; char label[128]; char file[192]; } rr_mod_t;
+
 #define RR_LEVELS 64
 typedef struct
 {
@@ -63,6 +68,9 @@ typedef struct
    char option[2][32];
    int num_levels, num_options, at, opts;
    bool panel;
+   /* a row above the challenges, for games of which there are mods */
+   rr_mod_t m[RR_MODS];
+   int num_mods, mod;  /* 0: the original */
    rr_goal_t g[RR_GOALS];
    rr_challenge_t c[RR_CHALLENGES];
 } rr_goals_t;
@@ -80,6 +88,10 @@ static bool rr_hurry   = false;       /* the title: the cards at once */
 static char rr_game[4][PATH_MAX_LENGTH]; /* key, content, core, label */
 static char *rr_db_buf;
 static char rr_db[256];
+static char *rr_mods_buf;             /* mods.tsv, read once until the menu goes */
+static bool rr_mods_read = false;
+static char rr_mods_last[2][PATH_MAX_LENGTH]; /* the mod started last, and the list of its console */
+static size_t rr_mods_root;           /* as much of rr_game[1] is the folder with the games */
 
 /* Pictures: asked for by the main thread, kept until the context goes */
 static struct { char name[32]; gfx_surface_t *s; } rr_tex[RR_TEX];
@@ -400,6 +412,67 @@ static char *rr_field(char **s)
    return f ? f : (char*)"";
 }
 
+/* Does the path end with this file? Both files in mods.tsv start from the folder with
+ * the games; the slashes may differ. */
+static bool rr_mods_is(const char *path, const char *file)
+{
+   size_t i, n = strlen(path), m = strlen(file);
+   if (!m || n <= m)
+      return false;
+   path += n - m;
+   if (path[-1] != '/' && path[-1] != '\\')
+      return false;
+   for (i = 0; i < m; i++)
+      if (     path[i] != file[i]
+            && !(  (path[i] == '/' || path[i] == '\\')
+                && (file[i] == '/' || file[i] == '\\')))
+         return false;
+   return true;
+}
+
+/* mods.tsv: "S file" starts a game, then "M file name label" for each of its mods */
+static void rr_mods_select(const char *path)
+{
+   char *copy, *line, *next;
+   bool mine = false;
+   if (!rr_mods_read)
+   {
+      char p[PATH_MAX_LENGTH];
+      int64_t len  = 0;
+      rr_mods_read = true;
+      if (retrorama_path(p, sizeof(p), "mods.tsv", NULL) && path_is_valid(p))
+         filestream_read_file(p, (void**)&rr_mods_buf, &len);
+   }
+   if (!path || !rr_mods_buf || !(copy = strdup(rr_mods_buf)))
+      return;
+   for (line = copy; line && *line; line = next)
+   {
+      char *f;
+      if ((next = strchr(line, '\n')))
+         *next++ = '\0';
+      line[strcspn(line, "\r")] = '\0';
+      f = rr_field(&line);
+      if (*f == 'S')
+      {
+         if (mine)
+            break;
+         f = rr_field(&line);
+         if ((mine = rr_mods_is(path, f)))
+            rr_mods_root = strlen(path) - strlen(f);
+      }
+      else if (mine && *f == 'M' && rr_g.num_mods < RR_MODS)
+      {
+         rr_mod_t *m = &rr_g.m[rr_g.num_mods];
+         strlcpy(m->file,  rr_field(&line), sizeof(m->file));
+         strlcpy(m->name,  rr_field(&line), sizeof(m->name));
+         strlcpy(m->label, rr_field(&line), sizeof(m->label));
+         if (*m->file && *m->name)
+            rr_g.num_mods++;
+      }
+   }
+   free(copy);
+}
+
 /* ziele/<db>.tsv: "S file" starts a game, then "E id badge" and
  * "C id leaderboard gold silver bronze name rule" */
 void menu_goals_select(const char *db_name, const char *stem, const char *path,
@@ -516,13 +589,17 @@ void menu_goals_select(const char *db_name, const char *stem, const char *path,
       }
       free(copy);
    }
+   rr_mods_select(path);
    rr_goals_publish();
 }
 
 void menu_goals_reset(void)
 {
    free(rr_db_buf);
+   free(rr_mods_buf);
    rr_db_buf     = NULL;
+   rr_mods_buf   = NULL;
+   rr_mods_read  = false;
    rr_db[0]      = '\0';
    rr_game[0][0] = '\0';
    memset(&rr_g, 0, sizeof(rr_g));
@@ -533,7 +610,12 @@ void menu_goals_reset(void)
 bool menu_goals_available(void)
 {
    const rr_goals_t *g = &rr_goals_slot[retro_atomic_load_acquire_int(&rr_goals_front)];
-   return g->all || g->num_ch || *g->help;
+   return g->all || g->num_ch || *g->help || g->num_mods;
+}
+
+bool menu_goals_versions(void)
+{
+   return rr_goals_slot[retro_atomic_load_acquire_int(&rr_goals_front)].num_mods > 0;
 }
 
 /* As a start from the list does: the history takes the name of the console from this row */
@@ -557,7 +639,13 @@ static void rr_mark_row(const char *path)
    }
 }
 
-static void rr_launch(bool ordered)
+const char *menu_goals_mod_db(const char *path)
+{
+   return path && *rr_mods_last[1] && string_is_equal(path, rr_mods_last[0]) ? rr_mods_last[1] : NULL;
+}
+
+/* mod: 0 for the game of the list itself */
+static void rr_launch(bool ordered, int mod)
 {
    content_ctx_info_t info;
    char path[PATH_MAX_LENGTH], core[PATH_MAX_LENGTH], label[256];
@@ -569,6 +657,20 @@ static void rr_launch(bool ordered)
    strlcpy(path,  rr_game[1], sizeof(path));
    strlcpy(core,  rr_game[2], sizeof(core));
    strlcpy(label, rr_game[3], sizeof(label));
+   if (mod)
+   {
+      /* the same core, another file: with a name of its own it has saves of its own */
+      const rr_mod_t *m = &rr_g.m[mod - 1];
+      char slash        = path[rr_mods_root - 1];
+      char *s           = path + rr_mods_root;
+      strlcpy(s, m->file, sizeof(path) - rr_mods_root);
+      for (; *s; s++)
+         if (*s == '/' || *s == '\\')
+            *s = slash;
+      strlcpy(label, *m->label ? m->label : m->name, sizeof(label));
+      strlcpy(rr_mods_last[0], path,  sizeof(rr_mods_last[0]));
+      strlcpy(rr_mods_last[1], rr_db, sizeof(rr_mods_last[1]));
+   }
    if (!task_push_load_content_from_playlist_from_menu(core, path,
          *label ? label : NULL, &info, NULL, NULL))
       retrorama_challenge_order_cancel();
@@ -591,7 +693,7 @@ static void rr_panel_action(enum menu_action action)
          break;
       case MENU_ACTION_CANCEL:
          rr_g.panel = false;
-         rr_g.focus = rr_g.num_ch;
+         rr_g.focus = rr_g.num_ch + (rr_g.num_mods ? 1 : 0);
          break;
       case MENU_ACTION_LEFT:
       case MENU_ACTION_RIGHT:
@@ -601,7 +703,7 @@ static void rr_panel_action(enum menu_action action)
          else if (rr_g.focus < last)
             rr_g.opts ^= 1 << (rr_g.focus - 1);
          else if (action == MENU_ACTION_OK)
-            rr_launch(retrorama_help_order(rr_g.help, (unsigned)rr_g.at, (unsigned)rr_g.opts));
+            rr_launch(retrorama_help_order(rr_g.help, (unsigned)rr_g.at, (unsigned)rr_g.opts), 0);
          break;
       default:
          break;
@@ -610,7 +712,8 @@ static void rr_panel_action(enum menu_action action)
 
 bool menu_goals_action(enum menu_action action)
 {
-   int rows = rr_g.num_ch + (*rr_g.help ? 1 : 0);
+   int above = rr_g.num_mods ? 1 : 0; /* rows before the challenges */
+   int rows  = above + (rr_g.mod ? 1 : rr_g.num_ch + (*rr_g.help ? 1 : 0));
    if (!rows)
       return false;
    if (rr_g.focus < 0)
@@ -637,13 +740,25 @@ bool menu_goals_action(enum menu_action action)
          if (rr_g.focus < rows - 1)
             rr_g.focus++;
          break;
+      case MENU_ACTION_RIGHT:
+         if (above && rr_g.focus == 0 && rr_g.mod < rr_g.num_mods)
+            rr_g.mod++;
+         break;
       case MENU_ACTION_LEFT:
+         /* from the original on to the left it goes out, as from the other rows */
+         if (above && rr_g.focus == 0 && rr_g.mod)
+            rr_g.mod--;
+         else
+            rr_g.focus = -1;
+         break;
       case MENU_ACTION_CANCEL:
          rr_g.focus = -1;
          break;
       case MENU_ACTION_OK:
-         if (rr_g.focus < rr_g.num_ch)
-            rr_launch(retrorama_challenge_order(rr_g.c[rr_g.focus].id));
+         if (rr_g.mod || rr_g.focus < above)
+            rr_launch(true, rr_g.mod);
+         else if (rr_g.focus - above < rr_g.num_ch)
+            rr_launch(retrorama_challenge_order(rr_g.c[rr_g.focus - above].id), 0);
          else
          {
             rr_g.panel = true;
@@ -973,60 +1088,91 @@ void menu_goals_draw(const menu_retrorama_view_t *v, float alpha, uint32_t accen
       for (i = 0; i < g.num_goals; i++)
          rr_pic(v, g.g[i].badge, x + (int)((i % 4) * 112 * s), (int)((750 + (i / 4) * 112) * s), (int)(96 * s), alpha);
    }
-   if (g.num_ch || *g.help)
+   else if (g.num_mods && dress)
+      rr_text(v, v->font_small, "Noch keine für dieses Spiel.", (int)(590 * s),
+            (int)(770 * s), 0xA9A4BA, alpha, 0);
+   if (g.num_ch || *g.help || g.num_mods)
    {
       int x = (int)(1080 * s), w = (int)(770 * s);
-      if (!dress)
+      int h = (int)(54 * s), l = v->font_small->line_height;
+      int above = !g.panel && g.num_mods ? 1 : 0;
+      int help  = above + g.num_ch; /* the row that opens the help */
+      int rows  = g.panel ? g.num_options + 2
+                : g.mod   ? above + 1
+                          : help + (*g.help ? 1 : 0);
+      int first = g.focus >= RR_ROWS ? g.focus - RR_ROWS + 1 : 0;
+      int right = w - (int)((rows > RR_ROWS ? 44 : 30) * s); /* where the values end */
+      if (g.num_mods)
+         rr_text(v, v->font_small, g.num_ch || *g.help ? "FASSUNG UND CHALLENGES" : "FASSUNG",
+               x, (int)(712 * s), accent, alpha, 0);
+      else if (!dress)
          rr_text(v, v->font_small, "CHALLENGES", x, (int)(712 * s), accent, alpha, 0);
-      for (i = 0; !g.panel && i < g.num_ch; i++)
+      if (rows > RR_ROWS) /* there is more than fits */
       {
-         int y = (int)((748 + i * 58) * s), h = (int)(54 * s), d = (int)(18 * s);
-         int l = v->font_small->line_height;
+         int bh = (int)((RR_ROWS * 58 - 4) * s);
+         rr_quad(v, x + w - (int)(6 * s), (int)(748 * s), (int)(4 * s), bh, 0xFFFFFF, 0.14f * alpha);
+         rr_quad(v, x + w - (int)(6 * s), (int)(748 * s) + bh * first / rows, (int)(4 * s),
+               bh * RR_ROWS / rows, 0xFFFFFF, 0.6f * alpha);
+      }
+      for (i = first; i < rows && i < first + RR_ROWS; i++)
+      {
+         int y = (int)((748 + (i - first) * 58) * s);
+         const char *name = "Mit Hilfe spielen", *value = "ohne Erfolge";
+         char from[64];
+         bool bright = false;
          if (i == g.focus)
          {
-            rr_quad(v, x - (int)(12 * s), y, w, h, 0xFFFFFF, 0.14f * alpha);
-            rr_edge(v, x - (int)(12 * s), y, w, h, (int)(3 * s), dress ? accent : 0xC3AEF0, alpha);
+            int fw = right + (int)(30 * s);
+            rr_quad(v, x - (int)(12 * s), y, fw, h, 0xFFFFFF, 0.14f * alpha);
+            rr_edge(v, x - (int)(12 * s), y, fw, h, (int)(3 * s), dress ? accent : 0xC3AEF0, alpha);
          }
-         rr_quad(v, x, y + (h - d) / 2, d, d, medal[g.c[i].medal], alpha);
-         rr_text(v, v->font_small, g.c[i].name, x + (int)(36 * s), y + h / 2 - l, 0xFFFFFF, alpha, 0);
-         rr_text(v, v->font_small, g.c[i].rule, x + (int)(36 * s), y + h / 2, 0xA9A4BA, alpha, 0);
-         /* with more than one player, whose time is to beat stands below the own one */
-         rr_text(v, v->font_small, g.c[i].best, x + w - (int)(30 * s),
-               *g.c[i].record ? y + h / 2 - l : y + (h - l) / 2, 0xFFFFFF, alpha, 2);
-         if (*g.c[i].record)
-            rr_text(v, v->font_small, g.c[i].record, x + w - (int)(30 * s), y + h / 2,
-                  g.c[i].mine ? 0xFFD166 : 0xA9A4BA, alpha, 2);
-      }
-         for (i = g.panel ? 0 : g.num_ch; *g.help && i <= (g.panel ? g.num_options + 1 : g.num_ch); i++)
-      {
-         int y = (int)((748 + i * 58) * s), h = (int)(54 * s);
-         int l = v->font_small->line_height;
-         const char *name = "Mit Hilfe spielen", *value = "ohne Erfolge";
-         char from[48];
-         if (g.panel && i == 0)
+         if (!g.panel && !g.mod && i >= above && i < help)
+         {
+            const rr_challenge_t *c = &g.c[i - above];
+            int d = (int)(18 * s);
+            rr_quad(v, x, y + (h - d) / 2, d, d, medal[c->medal], alpha);
+            rr_text(v, v->font_small, c->name, x + (int)(36 * s), y + h / 2 - l, 0xFFFFFF, alpha, 0);
+            rr_text(v, v->font_small, c->rule, x + (int)(36 * s), y + h / 2, 0xA9A4BA, alpha, 0);
+            /* with more than one player, whose time is to beat stands below the own one */
+            rr_text(v, v->font_small, c->best, x + right,
+                  *c->record ? y + h / 2 - l : y + (h - l) / 2, 0xFFFFFF, alpha, 2);
+            if (*c->record)
+               rr_text(v, v->font_small, c->record, x + right, y + h / 2,
+                     c->mine ? 0xFFD166 : 0xA9A4BA, alpha, 2);
+            continue;
+         }
+         if (above && i == 0)
+         {
+            name   = "Fassung";
+            snprintf(from, sizeof(from), "%s%s%s", g.mod ? "\xE2\x80\xB9  " : "",
+                  g.mod ? g.m[g.mod - 1].name : "Original",
+                  g.mod < g.num_mods ? "  \xE2\x80\xBA" : "");
+            value  = from;
+            bright = true;
+         }
+         else if (g.mod && !g.panel)
+         {
+            name  = "Los geht's";
+            value = "Mod, eigener Spielstand, ohne Erfolge";
+         }
+         else if (g.panel && i == 0)
          {
             name  = "Start";
             snprintf(from, sizeof(from), "\xE2\x80\xB9  %s  \xE2\x80\xBA", g.at ? g.level[g.at - 1] : "Spielanfang");
-            value = g.num_levels ? from : "Spielanfang";
+            value  = g.num_levels ? from : "Spielanfang";
+            bright = true;
          }
          else if (g.panel && i <= g.num_options)
          {
-            name  = g.option[i - 1];
-            value = g.opts & (1 << (i - 1)) ? "an" : "aus";
+            name   = g.option[i - 1];
+            value  = g.opts & (1 << (i - 1)) ? "an" : "aus";
+            bright = true;
          }
          else if (g.panel)
-         {
             name  = "Los geht's";
-            value = "ohne Erfolge";
-         }
-         if (i == g.focus)
-         {
-            rr_quad(v, x - (int)(12 * s), y, w, h, 0xFFFFFF, 0.14f * alpha);
-            rr_edge(v, x - (int)(12 * s), y, w, h, (int)(3 * s), dress ? accent : 0xC3AEF0, alpha);
-         }
          rr_text(v, v->font_small, name, x + (int)(36 * s), y + (h - l) / 2, 0xFFFFFF, alpha, 0);
-         rr_text(v, v->font_small, value, x + w - (int)(30 * s), y + (h - l) / 2,
-               g.panel && i <= g.num_options ? 0xFFFFFF : 0xA9A4BA, alpha, 2);
+         rr_text(v, v->font_small, value, x + right, y + (h - l) / 2,
+               bright ? 0xFFFFFF : 0xA9A4BA, alpha, 2);
       }
    }
    else if (g.all)

@@ -69,6 +69,9 @@
 #ifdef HAVE_MENU
 #include "../menu/menu_driver.h"
 #include "../menu/menu_system_style.h"
+#ifdef HAVE_CHEEVOS
+#include "../menu/menu_retrorama.h"
+#endif
 #endif
 
 #ifdef HAVE_GFX_WIDGETS
@@ -2703,6 +2706,10 @@ static void task_push_to_history_list(
                         playlist_get_crc32(playlist_curr, menu->rpl_entry_selection_ptr,   &crc32);
                         playlist_get_db_name(playlist_curr, menu->rpl_entry_selection_ptr, &db_name);
                      }
+#ifdef HAVE_CHEEVOS
+                     else
+                        db_name = menu_goals_mod_db(tmp);
+#endif
                   }
                }
 #endif

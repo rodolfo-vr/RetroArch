@@ -48,6 +48,11 @@ void menu_goals_select(const char *db_name, const char *stem, const char *path,
       const char *core_path, const char *label);
 void menu_goals_reset(void);
 bool menu_goals_available(void);
+/* Drawing thread: there are mods of this game, the box on the right has a sign of its own. */
+bool menu_goals_versions(void);
+/* The list of the console for a mod started from the page of its original, which is in
+ * no list under this path. NULL: no such file. */
+const char *menu_goals_mod_db(const char *path);
 bool menu_goals_action(enum menu_action action);
 void menu_goals_draw(const menu_retrorama_view_t *v, float alpha, uint32_t accent);
 
