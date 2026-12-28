@@ -166,6 +166,46 @@ static void rcheevos_get_core_memory_info(uint32_t id,
    }
 }
 
+/* Our own answers are there before the first frame, and some cores (mGBA) tell
+ * where their memory is with the first frame only (SET_MEMORY_MAPS). Until then
+ * a part of the addresses looks invalid, and rcheevos would switch off every
+ * achievement that reads one of them. 0: memory is known, otherwise the number
+ * of frames we still wait for the core. */
+#define RCHEEVOS_MEMORY_WAIT_FRAMES 60
+static unsigned rcheevos_memory_wait = 0;
+
+static uint32_t rcheevos_client_read_memory(uint32_t address,
+   uint8_t* buffer, uint32_t num_bytes, rc_client_t* client);
+
+static bool rcheevos_memory_incomplete(const rcheevos_locals_t* locals)
+{
+   unsigned i;
+
+   /* the core has told already, there is nothing to wait for */
+   if (runloop_state_get_ptr()->system.mmaps.num_descriptors != 0)
+      return false;
+
+   for (i = 0; i < locals->memory.count; i++)
+   {
+      if (!locals->memory.data[i])
+         return true;
+   }
+
+   return false;
+}
+
+static void rcheevos_memory_wait_end(void)
+{
+   if (rcheevos_memory_wait == 0)
+      return;
+
+   CHEEVOS_LOG(RCHEEVOS_TAG "Memory of the core is known after %u frames\n",
+         RCHEEVOS_MEMORY_WAIT_FRAMES - rcheevos_memory_wait);
+   rcheevos_memory_wait = 0;
+   rc_client_set_read_memory_function(rcheevos_locals.client,
+         rcheevos_client_read_memory);
+}
+
 static int rcheevos_init_memory(rcheevos_locals_t* locals)
 {
    unsigned i;
@@ -837,7 +877,10 @@ void rcheevos_reset_game(bool widgets_ready)
 void rcheevos_refresh_memory(void)
 {
    if (rcheevos_locals.memory.total_size > 0)
-      rcheevos_init_memory(&rcheevos_locals);
+   {
+      if (rcheevos_init_memory(&rcheevos_locals))
+         rcheevos_memory_wait_end();
+   }
 }
 
 bool rcheevos_hardcore_active(void)
@@ -891,6 +934,7 @@ bool rcheevos_unload(void)
 #endif
 
    rc_client_unload_game(rcheevos_locals.client);
+   rcheevos_memory_wait = 0;
 
 #ifdef HAVE_THREADS
    retro_atomic_store_release_int(&rcheevos_locals.queued_command,
@@ -1221,7 +1265,16 @@ void rcheevos_test(void)
    }
 #endif
 
-   if (rcheevos_locals.memory.count != 0)
+   if (rcheevos_memory_wait > 0)
+   {
+      /* no word from the core: go on with what there is */
+      if (rcheevos_memory_wait == 1)
+         rcheevos_memory_wait_end();
+      else
+         rcheevos_memory_wait--;
+      rc_client_idle(rcheevos_locals.client);
+   }
+   else if (rcheevos_locals.memory.count != 0)
       rc_client_do_frame(rcheevos_locals.client);
    else
       rc_client_idle(rcheevos_locals.client);
@@ -1530,6 +1583,16 @@ static uint32_t rcheevos_client_read_memory_dummy(uint32_t address,
    return num_bytes;
 }
 
+static uint32_t rcheevos_client_read_memory_waiting(uint32_t address,
+   uint8_t* buffer, uint32_t num_bytes, rc_client_t* client)
+{
+   /* what is known already, and zeros for the rest */
+   uint32_t num_read = rc_libretro_memory_read(&rcheevos_locals.memory, address, buffer, num_bytes);
+   if (num_read < num_bytes)
+      memset(buffer + num_read, 0, num_bytes - num_read);
+   return num_bytes;
+}
+
 static uint32_t rcheevos_client_read_memory_unavailable(uint32_t address,
    uint8_t* buffer, uint32_t num_bytes, rc_client_t* client)
 {
@@ -1545,6 +1608,13 @@ static uint32_t rcheevos_client_read_memory_uninitialized(uint32_t address,
     */
    if (rcheevos_init_memory(&rcheevos_locals))
    {
+      if (rcheevos_memory_incomplete(&rcheevos_locals))
+      {
+         rcheevos_memory_wait = RCHEEVOS_MEMORY_WAIT_FRAMES;
+         rc_client_set_read_memory_function(client, rcheevos_client_read_memory_waiting);
+         return rcheevos_client_read_memory_waiting(address, buffer, num_bytes, client);
+      }
+
       rc_client_set_read_memory_function(client, rcheevos_client_read_memory);
       return rcheevos_client_read_memory(address, buffer, num_bytes, client);
    }
@@ -2011,6 +2081,7 @@ bool rcheevos_load(const void *data)
    rc_client_set_unofficial_enabled(rcheevos_locals.client, settings->bools.cheevos_test_unofficial);
    rc_client_set_encore_mode_enabled(rcheevos_locals.client, settings->bools.cheevos_start_active);
    rc_client_set_spectator_mode_enabled(rcheevos_locals.client, !rcheevos_is_player_active());
+   rcheevos_memory_wait = 0;
    rc_client_set_read_memory_function(rcheevos_locals.client, rcheevos_client_read_memory_uninitialized);
 
    rcheevos_locals.hardcore_requires_reload = false;
