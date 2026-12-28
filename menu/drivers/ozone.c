@@ -8580,8 +8580,10 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
          v.alpha      = ozone->animations.fullscreen_thumbnail_alpha;
          v.matrix     = NULL;
          v.band       = false;
+         v.sign       = false;
 #ifdef HAVE_CHEEVOS
          v.band       = menu_goals_available();
+         v.sign       = menu_goals_versions();
 #endif
          menu_game_info_draw(&v);
 #ifdef HAVE_CHEEVOS

@@ -1002,7 +1002,8 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
       if (v->band && !text)
       {
          gi_piece(v, GI_S_GOALS, 588.0f * s + in2, 712.0f * s, s, 1.0f);
-         gi_piece(v, GI_S_CHALLENGES, 1078.0f * s + in2, 712.0f * s, s, 1.0f);
+         if (!v->sign)
+            gi_piece(v, GI_S_CHALLENGES, 1078.0f * s + in2, 712.0f * s, s, 1.0f);
       }
       if (*g->modes)
       {
