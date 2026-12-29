@@ -58,6 +58,7 @@
 #include "cheevos.h"
 #include "cheevos_client.h"
 #include "../retrorama.h"
+#include "../abend.h"
 #include "cheevos_menu.h"
 #include "cheevos_locals.h"
 
@@ -1821,7 +1822,7 @@ static void rcheevos_finalize_game_load(rc_client_t* client)
 
 static void rcheevos_finalize_game_load_on_ui_thread(void)
 {
-   if (!*retrorama_challenge() && !retrorama_help())
+   if (!*retrorama_challenge() && !retrorama_help() && !abend_on())
       rcheevos_show_game_placard();
    retrorama_game_ready();
 

@@ -71,6 +71,7 @@
 #include "../menu/menu_system_style.h"
 #ifdef HAVE_CHEEVOS
 #include "../menu/menu_retrorama.h"
+#include "../abend.h"
 #endif
 #endif
 
@@ -2635,7 +2636,12 @@ static void task_push_to_history_list(
          menu_driver_ctl(RARCH_MENU_CTL_SET_PENDING_QUICK_MENU, NULL);
 #endif
 
-      if (sysinfo && *tmp)
+      /* the rounds of a Spieleabend do not push what somebody plays out of the history */
+      if (sysinfo && *tmp
+#ifdef HAVE_CHEEVOS
+            && abend_get()->phase == ABEND_NONE
+#endif
+         )
       {
          const char *core_path      = NULL;
          const char *core_name      = NULL;
@@ -2783,6 +2789,10 @@ static bool task_push_to_history_list_from_playlist_pre_load_static(
        || !settings->bools.history_list_enable
        || (!content_path || !*content_path))
       return false;
+#ifdef HAVE_CHEEVOS
+   if (abend_get()->phase != ABEND_NONE)
+      return false;
+#endif
 
    switch (path_is_media_type(content_path))
    {

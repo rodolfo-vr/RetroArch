@@ -17,6 +17,7 @@
 #include <string/stdstring.h>
 
 #include "menu_retrorama.h"
+#include "menu_abend.h"
 #include "menu_game_info.h"
 #include "menu_input.h"
 #include "../retrorama.h"
@@ -51,6 +52,7 @@ typedef struct
    int num_ranks;
    retrorama_title_t t[RETRORAMA_TITLES]; /* of the one whose page it is */
    int num_titles, title;
+   bool party; /* there are rounds for a Spieleabend */
 } rr_page_t;
 
 /* Another version of the game: what is chosen, and how the lists call it */
@@ -83,6 +85,7 @@ static retro_atomic_int_t rr_goals_front;
 static rr_page_t rr_p;                /* the main thread's own */
 static rr_goals_t rr_g;
 static bool rr_tex_again = false;     /* the table was emptied: what is on the page is asked for once more */
+static bool rr_abend_tex = false;     /* the same for the pages of menu_abend.c */
 static bool rr_lost    = false;       /* the pictures went with the context: a game ran, or the window changed */
 static bool rr_decided = false;       /* the question at the start has been put */
 static bool rr_hurry   = false;       /* the title: the cards at once */
@@ -111,7 +114,14 @@ static void rr_old_free(void)
    rr_old_time = 0;
 }
 
-static void rr_tex_want(const char *name)
+bool rr_tex_gone(void)
+{
+   bool gone    = rr_abend_tex;
+   rr_abend_tex = false;
+   return gone;
+}
+
+void rr_tex_want(const char *name)
 {
    char path[PATH_MAX_LENGTH], file[64];
    int i;
@@ -130,7 +140,7 @@ static void rr_tex_want(const char *name)
          rr_tex[i].name[0] = '\0';
       }
       rr_old_time = cpu_features_get_time_usec();
-      rr_tex_again = true;
+      rr_tex_again = rr_abend_tex = true;
       i = 0;
    }
    snprintf(file, sizeof(file), "%s.png", name);
@@ -157,7 +167,7 @@ static uintptr_t rr_tex_get(const char *name)
 void menu_retrorama_context_destroy(void)
 {
    int i;
-   rr_lost = true;
+   rr_lost = rr_abend_tex = true;
    rr_old_free();
    for (i = 0; i < RR_TEX; i++)
    {
@@ -212,18 +222,21 @@ static void rr_open(int page)
    rr_p.num       = (int)retrorama_profile_list(rr_p.p, RR_MAX_PROFILES);
    rr_p.num_ranks = (int)retrorama_ranks(rr_p.rank, RETRORAMA_RANKS);
    rr_p.sel       = 0;
+   rr_p.party     = page == RR_PICK && menu_abend_possible();
    for (i = 0; i < rr_p.num; i++)
       if (string_is_equal(rr_p.p[i].id, id))
          rr_p.sel = i;
    rr_publish();
 }
 
-bool menu_retrorama_active(void) { return rr_p.page != RR_NONE; }
+bool menu_retrorama_active(void) { return rr_p.page != RR_NONE || menu_abend_active(); }
 
 void menu_retrorama_render(void)
 {
    char root[DIR_MAX_LENGTH];
-   menu_title_render(rr_p.page != RR_NONE, rr_hurry || rr_p.page == RR_PROFILE);
+   if (rr_decided)
+      menu_abend_render();
+   menu_title_render(rr_p.page != RR_NONE || menu_abend_title(), rr_hurry || rr_p.page == RR_PROFILE || menu_abend_active());
    if (rr_old_time && cpu_features_get_time_usec() - rr_old_time > 500000)
       rr_old_free();
    if (rr_tex_again && !rr_old_time)
@@ -313,6 +326,8 @@ static void rr_ask_name(const char *title, const char *initial)
 bool menu_retrorama_action(enum menu_action action, bool on_main)
 {
    retrorama_profile_t *p;
+   if (menu_abend_active())
+      return menu_abend_action(action);
    if (rr_p.page == RR_NONE)
    {
       char root[DIR_MAX_LENGTH];
@@ -381,6 +396,12 @@ bool menu_retrorama_action(enum menu_action action, bool on_main)
          retrorama_profile_set(p->id);
          rr_game[0][0] = '\0';
          rr_p.page = RR_NONE;
+         break;
+      case MENU_ACTION_SCAN: /* all together */
+         if (!menu_abend_possible())
+            return true;
+         rr_p.page = RR_NONE;
+         menu_abend_open();
          break;
       case MENU_ACTION_CANCEL: /* stays with who played last */
          rr_p.page = RR_NONE;
@@ -787,9 +808,9 @@ bool menu_goals_action(enum menu_action action)
 
 /* ---- drawing ---- */
 
-static float rr_s(const menu_retrorama_view_t *v) { return (float)VIDEO_SCALE_H(v->video_dims) / 1080.0f; }
+float rr_s(const menu_retrorama_view_t *v) { return (float)VIDEO_SCALE_H(v->video_dims) / 1080.0f; }
 
-static void rr_quad(const menu_retrorama_view_t *v, int x, int y, int w, int h, uint32_t rgb, float a)
+void rr_quad(const menu_retrorama_view_t *v, int x, int y, int w, int h, uint32_t rgb, float a)
 {
    float c[16];
    int i;
@@ -805,7 +826,7 @@ static void rr_quad(const menu_retrorama_view_t *v, int x, int y, int w, int h, 
             VIDEO_SCALE_PACK((unsigned)w, (unsigned)h), v->video_dims, c, NULL);
 }
 
-static void rr_edge(const menu_retrorama_view_t *v, int x, int y, int w, int h, int t, uint32_t rgb, float a)
+void rr_edge(const menu_retrorama_view_t *v, int x, int y, int w, int h, int t, uint32_t rgb, float a)
 {
    rr_quad(v, x - t, y - t, w + 2 * t, t, rgb, a);
    rr_quad(v, x - t, y + h, w + 2 * t, t, rgb, a);
@@ -813,14 +834,14 @@ static void rr_edge(const menu_retrorama_view_t *v, int x, int y, int w, int h, 
    rr_quad(v, x + w, y,     t, h, rgb, a);
 }
 
-static int rr_width(const font_data_impl_t *f, const char *s)
+int rr_width(const font_data_impl_t *f, const char *s)
 {
    int w = font_driver_get_message_width(f->font, s, strlen(s), 1.0f);
    return w < 0 ? (int)(strlen(s) * f->glyph_width) : w;
 }
 
 /* align: 0 left, 1 centre, 2 right */
-static void rr_text(const menu_retrorama_view_t *v, const font_data_impl_t *f,
+void rr_text(const menu_retrorama_view_t *v, const font_data_impl_t *f,
       const char *s, int x, int y, uint32_t rgb, float a, int align)
 {
    if (align)
@@ -831,7 +852,7 @@ static void rr_text(const menu_retrorama_view_t *v, const font_data_impl_t *f,
             TEXT_ALIGN_LEFT, 1.0f, false, 1.0f, false);
 }
 
-static void rr_pic(const menu_retrorama_view_t *v, const char *name, int x, int y, int size, float a)
+void rr_pic(const menu_retrorama_view_t *v, const char *name, int x, int y, int size, float a)
 {
    gfx_display_ctx_draw_t draw;
    struct video_coords coords;
@@ -860,7 +881,7 @@ static void rr_pic(const menu_retrorama_view_t *v, const char *name, int x, int 
    gfx_display_blend_end(v->p_disp->dispctx, v->userdata);
 }
 
-static void rr_avatar(const menu_retrorama_view_t *v, int avatar, int level, int x, int y, int size, float a)
+void rr_avatar(const menu_retrorama_view_t *v, int avatar, int level, int x, int y, int size, float a)
 {
    char name[32];
    int k = size * 58 / 100;
@@ -880,7 +901,7 @@ static void rr_bar(const menu_retrorama_view_t *v, const retrorama_profile_t *p,
 }
 
 /* "A Los geht's   Y Profil ansehen", right-aligned */
-static void rr_foot(const menu_retrorama_view_t *v, const char * const *hint, int num)
+void rr_foot(const menu_retrorama_view_t *v, const char * const *hint, int num)
 {
    float s = rr_s(v);
    int W   = (int)VIDEO_SCALE_W(v->video_dims), H = (int)VIDEO_SCALE_H(v->video_dims);
@@ -901,7 +922,7 @@ static void rr_foot(const menu_retrorama_view_t *v, const char * const *hint, in
 
 static void rr_draw_pick(const menu_retrorama_view_t *v, const rr_page_t *p, bool title, float in)
 {
-   static const char * const hint[]  = {"A", "Los geht's", "Y", "Profil ansehen"};
+   static const char * const hint[]  = {"A", "Los geht's", "Y", "Profil ansehen", "X", "Spieleabend"};
    static const char * const hint2[] = {"A", "Anlegen", "B", "Zurück"};
    float s   = rr_s(v);
    int W     = (int)VIDEO_SCALE_W(v->video_dims);
@@ -960,7 +981,7 @@ static void rr_draw_pick(const menu_retrorama_view_t *v, const rr_page_t *p, boo
    if (p->sel == p->num)
       rr_foot(v, hint2, 2);
    else
-      rr_foot(v, hint, 2);
+      rr_foot(v, hint, p->party ? 3 : 2);
 }
 
 static void rr_draw_profile(const menu_retrorama_view_t *v, const rr_page_t *p)
@@ -1037,6 +1058,8 @@ void menu_retrorama_draw(const menu_retrorama_view_t *v)
    static rr_page_t p; /* the drawing thread's copy */
    float s = rr_s(v);
    int W   = (int)VIDEO_SCALE_W(v->video_dims), H = (int)VIDEO_SCALE_H(v->video_dims);
+   if (menu_abend_draw(v))
+      return;
    p       = rr_page_slot[retro_atomic_load_acquire_int(&rr_page_front)];
    if (p.page == RR_NONE || W < 640)
       return;
@@ -1071,7 +1094,7 @@ void menu_retrorama_draw(const menu_retrorama_view_t *v)
 void menu_retrorama_draw_chip(const menu_retrorama_view_t *v, int right, int y, int h)
 {
    const rr_page_t *p = &rr_page_slot[retro_atomic_load_acquire_int(&rr_page_front)];
-   if (!*p->me.name || p->page != RR_NONE)
+   if (!*p->me.name || p->page != RR_NONE || menu_abend_drawn())
       return;
    rr_text(v, v->font_text, p->me.name, right, y + (h - v->font_text->line_height) / 2, 0xE8DEFF, 1.0f, 2);
    rr_avatar(v, p->me.avatar, p->me.level, right - rr_width(v->font_text, p->me.name) - h - h / 6, y, h, 1.0f);

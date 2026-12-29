@@ -224,6 +224,7 @@ ACHIEVEMENTS
 #include "../cheevos/cheevos_menu.c"
 #include "../cheevos/cheevos_badge.c"
 #include "../retrorama.c"
+#include "../abend.c"
 
 #if defined(HAVE_CHEEVOS_RVZ)
 #ifdef HAVE_RZSTD
@@ -1718,6 +1719,7 @@ MENU
 #include "../menu/menu_game_info.c"
 #ifdef HAVE_CHEEVOS
 #include "../menu/menu_retrorama.c"
+#include "../menu/menu_abend.c"
 #endif
 #endif
 

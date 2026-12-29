@@ -62,6 +62,15 @@ void retrorama_game_ready(void);
 bool retrorama_server_call(const rc_api_request_t *request,
       rc_client_server_callback_t callback, void *callback_data, rc_client_t *client);
 
+/* ---- for abend.c ---- */
+
+bool retrorama_abend_order(const char *id);
+/* The start state once more, with the next frame */
+void retrorama_state_again(void);
+void retrorama_say(const char *msg, unsigned ms);
+char *retrorama_read(const char *path);
+bool retrorama_write(const char *path, const char *text);
+
 /* ---- for the menu ---- */
 
 #define RETRORAMA_AVATARS 9

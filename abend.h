@@ -1,0 +1,111 @@
+/* Retrorama, "Spieleabend": short rounds out of many games for several people, points and a winner.
+ * What there is to play lies in <root>/abend: runden.tsv and a start state for each round. */
+#ifndef __RETRORAMA_ABEND_H
+#define __RETRORAMA_ABEND_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <boolean.h>
+
+#define ABEND_PLAYERS 8
+#define ABEND_ROUNDS 16 /* of one evening */
+#define ABEND_POOL 96   /* in runden.tsv */
+
+enum abend_phase
+{
+   ABEND_NONE = 0,
+   ABEND_CARD,    /* what comes now and whose turn it is; over a game after the first turn */
+   ABEND_PLAY,
+   ABEND_STAND,   /* the round is over: its result and the table */
+   ABEND_FINAL
+};
+
+enum abend_kind { ABEND_TIME = 0, ABEND_MAX, ABEND_END, ABEND_DUEL };
+
+typedef struct
+{
+   char id[32];
+   char list[48];
+   char file[128];
+   char badge[24];
+   char name[64];
+   char rule[128];
+   char unit[24];
+   char start[32];
+   unsigned seconds, console;
+   int kind;
+   bool there;      /* the game is in the list */
+   const char *goal, *out, *value;
+} abend_round_t;
+
+typedef struct
+{
+   char id[64];     /* of the profile; "" the first one, "*1" a guest */
+   char name[64];
+   int avatar, level;
+   unsigned points;
+   unsigned won;    /* evenings before this one */
+   /* this round */
+   int value;       /* frames if the goal was reached, else what was counted */
+   bool played, reached;
+   unsigned got, place;
+} abend_player_t;
+
+typedef struct
+{
+   int phase;
+   int num_players, num_rounds, at;   /* at: the round, from 0 */
+   int turn, num_turns;
+   signed char who[ABEND_PLAYERS][2]; /* of each turn; second one -1 */
+   signed char winner[ABEND_PLAYERS]; /* of each duel: 0, 1, 2 a draw */
+   bool done;                         /* somebody has just played: last and lastv */
+   bool broken;                       /* the last turn was stopped, it is put again */
+   bool failed;                       /* the game did not start */
+   abend_player_t p[ABEND_PLAYERS];
+   abend_round_t round;               /* the one that is on */
+} abend_t;
+
+/* How many rounds could be played; reads the list the first time. duels: with two controllers */
+unsigned abend_available(bool duels);
+/* An evening that was left and is not older than a day */
+bool abend_unfinished(void);
+bool abend_continue(void);
+bool abend_begin(const abend_player_t *p, int num, int rounds, bool duels);
+
+const abend_t *abend_get(void);
+bool abend_finale(void);
+
+/* The game of the next turn: loaded already (then false), or path, core and label to start it with */
+bool abend_game(char *path, size_t path_len, char *core, size_t core_len, char *label, size_t label_len);
+/* Go: the state is loaded with the next frame, or once the game is there */
+bool abend_go(void);
+void abend_not_started(void);
+/* The game should have been there long ago */
+bool abend_overdue(void);
+/* On from the table: the next round or the end */
+void abend_next(void);
+/* This round is left out, nobody gets points */
+void abend_skip(void);
+/* keep: it can be continued later */
+void abend_leave(bool keep);
+
+/* The menu is over the game */
+void abend_clock_hide(void);
+
+/* How many evenings somebody has won */
+unsigned abend_won(const char *id);
+
+/* "0:42,50" or "12 Münzen" */
+void abend_result(char *s, size_t len, const abend_round_t *r, const abend_player_t *p);
+
+/* ---- from retrorama.c ---- */
+bool abend_order(const char *id);        /* start.txt says so */
+bool abend_running(void);                /* a turn is on, the state is in */
+bool abend_on(void);                     /* this game belongs to an evening */
+bool abend_state(char *path, size_t len);
+void abend_state_loaded(bool ok);
+void abend_frame(void);
+void abend_closed(void);
+size_t abend_empty_game(char *s, size_t len);
+
+#endif

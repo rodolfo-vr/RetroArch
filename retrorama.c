@@ -25,6 +25,7 @@
 #include <string/stdstring.h>
 
 #include "retrorama.h"
+#include "abend.h"
 #include "paths.h"
 #include "content.h"
 #include "runloop.h"
@@ -223,7 +224,7 @@ bool retrorama_challenge_order(const char *id)
 void retrorama_challenge_restart(void)
 {
    char path[PATH_MAX_LENGTH];
-   if (     (*rr_challenge || *rr_help) && *rr_order
+   if (     (*rr_challenge || *rr_help || abend_on()) && *rr_order
          && rr_path(path, sizeof(path), "start.txt", NULL) && rr_write(path, rr_order, strlen(rr_order)))
       rr_restart_at = cpu_features_get_time_usec();
 }
@@ -300,7 +301,12 @@ static void rr_order_read(void)
    filestream_delete(path);
    strlcpy(rr_order, buf, sizeof(rr_order));
    rr_help[0] = '\0';
-   if (string_starts_with(buf, "hilfe "))
+   if (string_starts_with(buf, "abend "))
+   {
+      rr_challenge[0] = '\0';
+      abend_order(buf + 6);
+   }
+   else if (string_starts_with(buf, "hilfe "))
    {
       rr_challenge[0] = '\0';
       rr_help_read(buf);
@@ -323,11 +329,12 @@ void retrorama_redirect(char *savefile_dir, size_t savefile_len, char *savestate
    rr_save_help[0] = '\0';
    rr_profile_load();
    rr_order_read();
-   if (*rr_challenge)
+   if (*rr_challenge || abend_on())
    {
       /* A challenge never sees or touches the real saves. */
-      if (!rr_path(base, sizeof(base), "challenge-ablage", NULL))
+      if (!rr_path(base, sizeof(base), *rr_challenge ? "challenge-ablage" : "abend-ablage", NULL))
       {
+         abend_closed();
          rr_challenge[0] = '\0'; /* no place of its own: then an ordinary game */
          return;
       }
@@ -668,6 +675,12 @@ bool retrorama_server_call(const rc_api_request_t *request,
    {
       int64_t len = 0;
       char *buf   = NULL;
+      if (abend_on())
+      {
+         len = (int64_t)abend_empty_game(out, sizeof(out));
+         rr_answer(callback, data, out, (size_t)len);
+         return true;
+      }
       rr_param(post, "m", hash, sizeof(hash));
       if (*rr_help) /* the game without its achievements */
          snprintf(name, sizeof(name), "%s.json", rr_help);
@@ -827,6 +840,16 @@ static void rr_start_state(void)
    void *buf   = NULL;
    int64_t len = 0;
    bool ok     = false;
+   if (abend_on())
+   {
+      if (     abend_state(path, sizeof(path))
+            && rzipstream_read_file(path, &buf, &len) && buf && len > 0)
+         ok = content_deserialize_state(buf, (size_t)len);
+      free(buf);
+      RARCH_LOG("[Abend] start state \"%s\": %s\n", path, ok ? "loaded" : "FAILED");
+      abend_state_loaded(ok);
+      return;
+   }
    if (*rr_help)
       snprintf(name, sizeof(name), "%s-%u.state", rr_help, rr_help_level);
    else
@@ -844,8 +867,9 @@ static void rr_start_state(void)
 void retrorama_frame(void)
 {
    unsigned i;
-   if (rr_again && !--rr_again && (*rr_challenge || (*rr_help && rr_help_level)))
+   if (rr_again && !--rr_again && (*rr_challenge || abend_on() || (*rr_help && rr_help_level)))
       rr_start_state();
+   abend_frame();
    if (!*rr_help || rr_again)
       return;
    for (i = 0; i < rr_holds; i++)
@@ -870,11 +894,12 @@ void retrorama_content_closed(void)
    rr_help[0]      = '\0';
    rr_holds        = 0;
    rr_again        = 0;
+   abend_closed();
 }
 
 void retrorama_game_ready(void)
 {
-   if (*rr_challenge || *rr_help)
+   if (*rr_challenge || *rr_help || abend_on())
       rr_again = 2;
    if (*rr_help && !rr_help_said)
    {
@@ -882,6 +907,21 @@ void retrorama_game_ready(void)
       rr_say("Mit Hilfe: Hier gibt es keine Erfolge", 2500);
    }
 }
+
+bool retrorama_abend_order(const char *id)
+{
+   char path[PATH_MAX_LENGTH], line[96];
+   rr_restart_at = 0;
+   if (!rr_safe(id) || !rr_path(path, sizeof(path), "start.txt", NULL))
+      return false;
+   snprintf(line, sizeof(line), "abend %s", id);
+   return rr_write(path, line, strlen(line));
+}
+
+void retrorama_state_again(void)                                { rr_again = 1; }
+void retrorama_say(const char *msg, unsigned ms)                { rr_say(msg, ms); }
+char *retrorama_read(const char *path)                          { return rr_read(path, NULL); }
+bool retrorama_write(const char *path, const char *text)        { return rr_write(path, text, strlen(text)); }
 
 /* ---- for the menu ---- */
 
