@@ -331,7 +331,7 @@ static bool ab_setup_action(enum menu_action action)
             ab_v.length = (ab_v.length + 1) % (int)ARRAY_SIZE(ab_length);
          else if (ab_v.row == AB_PADS)
             ab_v.pads   = !ab_v.pads;
-         else if (ab_chosen() > 1)
+         else if (ab_chosen() > 0)
          {
             abend_player_t p[ABEND_PLAYERS];
             int i, n = 0;
@@ -440,6 +440,18 @@ bool menu_abend_action(enum menu_action action)
          return true;
       }
    }
+   else if (action == MENU_ACTION_SEARCH)
+   {
+      if (e->phase == ABEND_CARD)
+      {
+         /* the card stays as it is, only the joker is new */
+         if (abend_joker())
+            ab_publish();
+         return true;
+      }
+      if (e->phase != ABEND_FINAL || !abend_again())
+         return true;
+   }
    else
       return true;
    ab_phase_seen = -1;
@@ -525,11 +537,12 @@ static void ab_draw_setup(const menu_retrorama_view_t *v, const ab_view_t *p)
          rr_text(v, v->font_text, k == AB_LONG ? "Wie lange?" : "Controller", left + (int)(32 * s), y + ty, AB_LILAC, 1.0f, 0);
          if (k == AB_LONG)
          {
-            unsigned r = (unsigned)ab_length[p->length], have = p->rounds[p->pads];
+            unsigned r = (unsigned)ab_length[p->length], have = p->rounds[p->pads && chosen > 1];
             snprintf(b, sizeof(b), "%s · %u Runden", ab_length_name[p->length], r < have ? r : have);
          }
          else
-            strlcpy(b, p->pads ? "Zwei, auch Duelle gegeneinander" : "Einer, reihum weitergeben", sizeof(b));
+            strlcpy(b, chosen == 1 ? "Einer, allein gibt es keine Duelle"
+                  : p->pads ? "Zwei, auch Duelle gegeneinander" : "Einer, reihum weitergeben", sizeof(b));
          rr_text(v, v->font_text, b, left + w - (int)(72 * s), y + ty, AB_WHITE, 1.0f, 2);
          if (p->row == k)
          {
@@ -539,15 +552,15 @@ static void ab_draw_setup(const menu_retrorama_view_t *v, const ab_view_t *p)
             rr_text(v, v->font_text, "›", left + w - (int)(52 * s), y + ty, AB_ACCENT, r ? 1.0f : 0.25f, 0);
          }
       }
-      w = (int)(520 * s);
-      rr_quad(v, (W - w) / 2, y + (int)(10 * s), w, h, chosen > 1 ? 0x6D4FC4 : 0x3A3350, 1.0f);
+      w = (int)(620 * s);
+      rr_quad(v, (W - w) / 2, y + (int)(10 * s), w, h, chosen ? 0x6D4FC4 : 0x3A3350, 1.0f);
       if (p->row == AB_GO)
          rr_edge(v, (W - w) / 2, y + (int)(10 * s), w, h, (int)(4 * s), AB_WHITE, 1.0f);
       if (chosen > 1)
          snprintf(b, sizeof(b), "Los geht's zu %s!", chosen == 2 ? "zweit" : chosen == 3 ? "dritt" : chosen == 4 ? "viert"
                : chosen == 5 ? "fünft" : chosen == 6 ? "sechst" : chosen == 7 ? "siebt" : "acht");
       else
-         strlcpy(b, "Es fehlt noch jemand", sizeof(b));
+         strlcpy(b, chosen ? "Allein gegen die Bestmarken" : "Es fehlt noch jemand", sizeof(b));
       rr_text(v, v->font_text, b, W / 2, y + (int)(10 * s) + ty, AB_WHITE, 1.0f, 1);
    }
    hint[n++] = "A";
@@ -597,7 +610,8 @@ static void ab_draw_table(const menu_retrorama_view_t *v, const abend_t *e, int 
 
 static void ab_draw_card(const menu_retrorama_view_t *v, const ab_view_t *p)
 {
-   static const char * const hint[] = {"A", "Ich bin bereit", "B", "Pause"};
+   const char *hint[6];
+   int hints              = 0;
    const abend_t *e       = &p->e;
    const abend_round_t *r = &e->round;
    const abend_player_t *a = &e->p[e->who[e->turn][0]];
@@ -621,6 +635,22 @@ static void ab_draw_card(const menu_retrorama_view_t *v, const ab_view_t *p)
       ty += v->font_text->line_height + (int)(10 * s);
       rr_text(v, v->font_small, r->kind == ABEND_DUEL ? "Duell: beide zugleich, jeder mit einem Controller"
             : "Die Uhr läuft immer weiter, auch wenn du stirbst", tx, ty, AB_GREY, 1.0f, 0);
+      if (r->kind != ABEND_DUEL)
+      {
+         if (e->best)
+         {
+            abend_player_t m;
+            memset(&m, 0, sizeof(m));
+            m.value   = e->best_value;
+            m.reached = true;
+            abend_result(res, sizeof(res), r, &m);
+            snprintf(b, sizeof(b), "Bestmarke: %s von %s", res, e->best_name);
+         }
+         else
+            strlcpy(b, "Hier gibt es noch keine Bestmarke", sizeof(b));
+         ty += v->font_small->line_height + (int)(8 * s);
+         rr_text(v, v->font_small, b, tx, ty, AB_GOLD, 1.0f, 0);
+      }
    }
    /* whose turn it is */
    y += (int)(340 * s);
@@ -638,7 +668,19 @@ static void ab_draw_card(const menu_retrorama_view_t *v, const ab_view_t *p)
          strlcat(b, " Danach: ", sizeof(b));
          strlcat(b, e->p[e->who[e->turn + 1][0]].name, sizeof(b));
       }
+      if (e->num_players == 1)
+         strlcpy(b, "Neue Bestmarke 5 Punkte, knapp dran 3, sonst 1.", sizeof(b));
       rr_text(v, v->font_text, b, x + as + (int)(84 * s), y + (int)(136 * s) + v->font_title->line_height, AB_LILAC, 1.0f, 0);
+      if (a->joker)
+      {
+         int jx = x + as + (int)(84 * s), jy = y + (int)(270 * s), jh = v->font_text->line_height + (int)(28 * s);
+         strlcpy(b, "Joker! Diese Runde zählt für dich doppelt", sizeof(b));
+         rr_quad(v, jx, jy, rr_width(v->font_text, b) + (int)(48 * s), jh, AB_GOLD, 1.0f);
+         rr_text(v, v->font_text, b, jx + (int)(24 * s), jy + (int)(14 * s), 0x1A1330, 1.0f, 0);
+      }
+      else if (abend_joker_possible(e))
+         rr_text(v, v->font_small, "Dein Joker ist noch da: einmal am Abend zählt eine Runde doppelt",
+               x + as + (int)(84 * s), y + (int)(290 * s), AB_GREY, 1.0f, 0);
    }
    else
    {
@@ -678,7 +720,16 @@ static void ab_draw_card(const menu_retrorama_view_t *v, const ab_view_t *p)
       }
    }
    ab_draw_table(v, e, (int)(1310 * s), (int)(140 * s), (int)(540 * s));
-   rr_foot(v, hint, 2);
+   hint[hints++] = "A";
+   hint[hints++] = "Ich bin bereit";
+   if (abend_joker_possible(e))
+   {
+      hint[hints++] = "Y";
+      hint[hints++] = a->joker ? "Joker zurück" : "Joker setzen";
+   }
+   hint[hints++] = "B";
+   hint[hints++] = "Pause";
+   rr_foot(v, hint, hints / 2);
    if (*b)
       rr_text(v, v->font_text, b, x, (int)VIDEO_SCALE_H(v->video_dims) - (int)(82 * s)
             + ((int)(82 * s) - v->font_text->line_height) / 2, AB_GOLD, 1.0f, 0);
@@ -740,7 +791,10 @@ static void ab_draw_stand(const menu_retrorama_view_t *v, const ab_view_t *p)
       }
       else
          abend_result(b, sizeof(b), r, q);
-      rr_text(v, v->font_text, b, x + (int)(900 * s), ty, AB_WHITE, 1.0f, 2);
+      rr_text(v, v->font_text, b, x + (int)(900 * s), ty, q->record ? AB_GOLD : AB_WHITE, 1.0f, 2);
+      if (q->record || q->joker)
+         rr_text(v, v->font_small, q->record && q->joker ? "Joker, Rekord" : q->record ? "Bestmarke!" : "Joker",
+               x + (int)(916 * s), y + (h - v->font_small->line_height) / 2, AB_GOLD, 1.0f, 0);
       snprintf(b, sizeof(b), "+%u", q->got);
       rr_text(v, v->font_text, b, x + w - (int)(40 * s), ty, q->got ? AB_GOLD : AB_GREY, 1.0f, 2);
    }
@@ -750,7 +804,8 @@ static void ab_draw_stand(const menu_retrorama_view_t *v, const ab_view_t *p)
 
 static void ab_draw_final(const menu_retrorama_view_t *v, const ab_view_t *p)
 {
-   static const char * const hint[] = {"A", "Fertig"};
+   static const char * const hint[] = {"A", "Fertig", "Y", "Revanche"};
+   static const char * const hint1[] = {"A", "Fertig", "Y", "Noch einmal"};
    static const uint32_t step[]     = {0xFFD34D, 0xC9CED8, 0xD08B52};
    const abend_t *e = &p->e;
    char b[200];
@@ -767,7 +822,10 @@ static void ab_draw_final(const menu_retrorama_view_t *v, const ab_view_t *p)
             strlcat(b, " und ", sizeof(b));
          strlcat(b, e->p[o[i]].name, sizeof(b));
       }
-   strlcat(b, first > 1 ? " gewinnen den Abend!" : " gewinnt den Abend!", sizeof(b));
+   if (n == 1)
+      snprintf(b, sizeof(b), "Geschafft, %s!", e->p[0].name);
+   else
+      strlcat(b, first > 1 ? " gewinnen den Abend!" : " gewinnt den Abend!", sizeof(b));
    rr_text(v, v->font_title, b, W / 2, (int)(196 * s), AB_GOLD, 1.0f, 1);
    for (i = 0; i < n && i < 3; i++)
    {
@@ -800,7 +858,12 @@ static void ab_draw_final(const menu_retrorama_view_t *v, const ab_view_t *p)
          rr_text(v, v->font_small, b, x + h, y + (int)(20 * s) + v->font_text->line_height, AB_GREY, 1.0f, 0);
       }
    }
-   rr_foot(v, hint, 1);
+   if (e->records)
+   {
+      snprintf(b, sizeof(b), "%u neue %s an diesem Abend", e->records, e->records == 1 ? "Bestmarke" : "Bestmarken");
+      rr_text(v, v->font_text, b, W / 2, (int)(206 * s) + v->font_title->line_height, AB_WHITE, 1.0f, 1);
+   }
+   rr_foot(v, n == 1 ? hint1 : hint, 2);
 }
 
 static void ab_draw_pause(const menu_retrorama_view_t *v, const ab_view_t *p)

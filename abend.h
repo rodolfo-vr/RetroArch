@@ -49,6 +49,9 @@ typedef struct
    int value;       /* frames if the goal was reached, else what was counted */
    bool played, reached;
    unsigned got, place;
+   bool record;     /* has set the best mark of this round */
+   bool joker;      /* laid for this round: points count twice */
+   bool joker_gone; /* one for each evening */
 } abend_player_t;
 
 typedef struct
@@ -61,6 +64,12 @@ typedef struct
    bool done;                         /* somebody has just played: last and lastv */
    bool broken;                       /* the last turn was stopped, it is put again */
    bool failed;                       /* the game did not start */
+   bool duels;                        /* two controllers */
+   bool best;                         /* there is a best mark of this round */
+   bool best_before;                  /* and there was when the round began */
+   int best_value;                    /* frames or what was counted */
+   char best_name[64];
+   unsigned records;                  /* best marks beaten this evening */
    abend_player_t p[ABEND_PLAYERS];
    abend_round_t round;               /* the one that is on */
 } abend_t;
@@ -70,7 +79,13 @@ unsigned abend_available(bool duels);
 /* An evening that was left and is not older than a day */
 bool abend_unfinished(void);
 bool abend_continue(void);
+/* One player alone plays against the best marks */
 bool abend_begin(const abend_player_t *p, int num, int rounds, bool duels);
+/* The same people once more, with other rounds */
+bool abend_again(void);
+/* Lays or takes back the joker of whose turn it is; false if that is not possible */
+bool abend_joker(void);
+bool abend_joker_possible(const abend_t *e);
 
 const abend_t *abend_get(void);
 bool abend_finale(void);

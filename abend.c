@@ -6,6 +6,7 @@
  *   <root>/abend/stand.tsv      the evening that is on
  *   <root>/abend/zuletzt.tsv    what was played last, those come back late
  *   <root>/abend/verlauf.tsv    date, winner, everybody with points
+ *   <root>/abend/bestmarken.tsv round, its seconds, value, name, date
  *
  * Goal, out and value are conditions of rcheevos, looked at once a frame. Everybody has the whole time: who dies
  * starts over while the clock runs on. */
@@ -217,10 +218,11 @@ static void ab_save(void)
    char s[4096];
    size_t n;
    int i;
-   n = snprintf(s, sizeof(s), "V\t1\t%lld\t%d\t%d\n", (long long)time(NULL), ab.at, ab.num_rounds);
+   n = snprintf(s, sizeof(s), "V\t1\t%lld\t%d\t%d\t%d\t%u\n", (long long)time(NULL), ab.at, ab.num_rounds,
+         ab.duels ? 1 : 0, ab.records);
    for (i = 0; i < ab.num_players && n < sizeof(s); i++)
-      n += snprintf(s + n, sizeof(s) - n, "P\t%s\t%s\t%d\t%d\t%u\n",
-            ab.p[i].id, ab.p[i].name, ab.p[i].avatar, ab.p[i].level, ab.p[i].points);
+      n += snprintf(s + n, sizeof(s) - n, "P\t%s\t%s\t%d\t%d\t%u\t%d\n",
+            ab.p[i].id, ab.p[i].name, ab.p[i].avatar, ab.p[i].level, ab.p[i].points, ab.p[i].joker_gone ? 1 : 0);
    for (i = 0; i < ab.num_rounds && n < sizeof(s); i++)
       n += snprintf(s + n, sizeof(s) - n, "R\t%s\n", ab_pool[ab_plan[i]].id);
    if (n < sizeof(s))
@@ -243,6 +245,87 @@ static unsigned ab_random(unsigned n)
    return n ? x % n : 0;
 }
 
+/* ---- the best marks ---- */
+
+/* Is that better than the mark there is? In a race against the clock only who got there counts. */
+static bool ab_better(bool reached, int value)
+{
+   if (ab.round.kind == ABEND_DUEL)
+      return false;
+   if (ab.round.kind == ABEND_TIME)
+      return reached && (!ab.best || value < ab.best_value);
+   return value > 0 && (!ab.best || value > ab.best_value);
+}
+
+static void ab_best_read(void)
+{
+   char path[PATH_MAX_LENGTH];
+   char *buf = NULL, *next, *line;
+   ab.best       = false;
+   ab.best_value = 0;
+   *ab.best_name = '\0';
+   if (ab.round.kind == ABEND_DUEL || !(buf = ab_file("bestmarken.tsv", path, sizeof(path))))
+      return;
+   next = buf;
+   while ((line = ab_line(&next)))
+   {
+      if (!string_is_equal(ab_field(&line), ab.round.id))
+         continue;
+      /* a round with another time is another round */
+      if (strtoul(ab_field(&line), NULL, 10) != ab.round.seconds)
+         continue;
+      ab.best_value = atoi(ab_field(&line));
+      ab.best       = ab.best_value > 0;
+      strlcpy(ab.best_name, ab_field(&line), sizeof(ab.best_name));
+   }
+   free(buf);
+}
+
+static void ab_best_write(void)
+{
+   char path[PATH_MAX_LENGTH], add[192];
+   char *buf  = ab_file("bestmarken.tsv", path, sizeof(path)), *next = buf, *line, *out;
+   size_t size;
+   if (!buf && path_is_valid(path)) /* there, but not to be read: the others are not lost */
+      return;
+   snprintf(add, sizeof(add), "%s\t%u\t%d\t%s\t%lld\n", ab.round.id, ab.round.seconds, ab.best_value,
+         ab.best_name, (long long)time(NULL));
+   size = (buf ? strlen(buf) : 0) + strlen(add) + 2;
+   if ((out = (char*)malloc(size)))
+   {
+      size_t n = strlen(ab.round.id);
+      *out     = '\0';
+      while ((line = ab_line(&next)))
+         if (*line && !(!strncmp(line, ab.round.id, n) && line[n] == '\t'))
+         {
+            strlcat(out, line, size);
+            strlcat(out, "\n", size);
+         }
+      strlcat(out, add, size);
+      retrorama_write(path, out);
+      free(out);
+   }
+   free(buf);
+}
+
+/* ---- the joker ---- */
+
+/* Not in duels, where two sit there, and not in the last round, which counts twice anyway */
+bool abend_joker_possible(const abend_t *e)
+{
+   return e->phase == ABEND_CARD && e->round.kind != ABEND_DUEL && e->num_players > 1
+      && !(e->num_rounds > 2 && e->at == e->num_rounds - 1) && !e->p[e->who[e->turn][0]].joker_gone;
+}
+
+bool abend_joker(void)
+{
+   abend_player_t *p = &ab.p[ab.who[ab.turn][0]];
+   if (!abend_joker_possible(&ab))
+      return false;
+   p->joker = !p->joker;
+   return true;
+}
+
 /* Who plays when. Alone: everybody once, those who are behind first. Duels: pairs; with an odd number a ring,
  * everybody plays twice. */
 static void ab_round_begin(void)
@@ -255,6 +338,7 @@ static void ab_round_begin(void)
       ab.p[i].value  = 0;
       ab.p[i].got    = 0;
       ab.p[i].place  = 0;
+      ab.p[i].record = ab.p[i].joker = false;
       order[i]       = i;
    }
    for (i = ab.num_players - 1; i > 0; i--)
@@ -288,6 +372,8 @@ static void ab_round_begin(void)
    ab.turn   = 0;
    ab.done   = ab.broken = ab.failed = false;
    ab.phase  = ABEND_CARD;
+   ab_best_read();
+   ab.best_before = ab.best;
    ab_save();
 }
 
@@ -306,8 +392,10 @@ bool abend_begin(const abend_player_t *p, int num, int rounds, bool duels)
    int cand[ABEND_POOL], n = 0, i, k;
    char path[PATH_MAX_LENGTH], *old;
    ab_pool_read();
-   if (num < 2 || num > ABEND_PLAYERS)
+   if (num < 1 || num > ABEND_PLAYERS)
       return false;
+   if (num < 2)
+      duels = false;
    for (i = 0; i < ab_pool_num; i++)
       if (ab_pool[i].there && (duels || ab_pool[i].kind != ABEND_DUEL))
          cand[n++] = i;
@@ -336,6 +424,7 @@ bool abend_begin(const abend_player_t *p, int num, int rounds, bool duels)
    if (rounds > n)
       rounds = n;
    memset(&ab, 0, sizeof(ab));
+   ab.duels = duels;
    /* never the same game twice in a row, and no two duels, as long as there is something else */
    for (ab.num_rounds = 0; ab.num_rounds < rounds; ab.num_rounds++)
    {
@@ -356,7 +445,10 @@ bool abend_begin(const abend_player_t *p, int num, int rounds, bool duels)
    ab.num_players = num;
    memcpy(ab.p, p, sizeof(*p) * num);
    for (i = 0; i < num; i++)
-      ab.p[i].points = 0;
+   {
+      ab.p[i].points     = 0;
+      ab.p[i].joker_gone = false;
+   }
    {
       char s[ABEND_ROUNDS * 34];
       s[0] = '\0';
@@ -370,6 +462,17 @@ bool abend_begin(const abend_player_t *p, int num, int rounds, bool duels)
    ab_round_begin();
    RARCH_LOG("[Abend] begins: %d players, %d rounds.\n", num, ab.num_rounds);
    return true;
+}
+
+bool abend_again(void)
+{
+   abend_player_t p[ABEND_PLAYERS];
+   int num = ab.num_players, rounds = ab.num_rounds;
+   bool duels = ab.duels;
+   if (ab.phase != ABEND_FINAL)
+      return false;
+   memcpy(p, ab.p, sizeof(p));
+   return abend_begin(p, num, rounds, duels);
 }
 
 static bool ab_stand_read(bool take)
@@ -390,6 +493,8 @@ static bool ab_stand_read(bool take)
          when = strtoll(ab_field(&line), NULL, 10);
          t.at = atoi(ab_field(&line));
          want = atoi(ab_field(&line));
+         t.duels   = atoi(ab_field(&line)) != 0;
+         t.records = (unsigned)strtoul(ab_field(&line), NULL, 10);
          ok   = (long long)time(NULL) - when < 86400;
       }
       else if (*f == 'P' && t.num_players < ABEND_PLAYERS)
@@ -400,6 +505,7 @@ static bool ab_stand_read(bool take)
          p->avatar = atoi(ab_field(&line));
          p->level  = atoi(ab_field(&line));
          p->points = (unsigned)strtoul(ab_field(&line), NULL, 10);
+         p->joker_gone = atoi(ab_field(&line)) != 0;
       }
       else if (*f == 'R' && n < ABEND_ROUNDS)
       {
@@ -410,7 +516,7 @@ static bool ab_stand_read(bool take)
       }
    }
    free(buf);
-   ok = ok && t.num_players > 1 && n && n == want && t.at >= 0 && t.at < n;
+   ok = ok && t.num_players > 0 && n && n == want && t.at >= 0 && t.at < n;
    if (ok && take)
    {
       t.num_rounds = n;
@@ -531,12 +637,18 @@ static void ab_round_end(void)
          for (k = 0; k < ab.num_players; k++)
             if (ab_cmp(&ab.p[k], p) < 0)
                place++;
+         if (ab.num_players == 1) /* alone: against the best mark, ab_turn_end has looked */
+            continue;
          p->got = !p->reached && p->value <= 0 ? 0
                 : ab_points[place < ARRAY_SIZE(ab_points) ? place : ARRAY_SIZE(ab_points) - 1];
       }
    for (i = 0; i < ab.num_players; i++)
    {
-      ab.p[i].got    *= twice;
+      ab.p[i].got    *= twice * (ab.p[i].joker ? 2 : 1);
+      if (ab.p[i].record && ab.num_players > 1) /* the best mark beaten: one more */
+         ab.p[i].got++;
+      if (ab.p[i].joker)
+         ab.p[i].joker_gone = true;
       ab.p[i].points += ab.p[i].got;
    }
    ab_places_table();
@@ -558,7 +670,8 @@ void abend_next(void)
    ab.at    = ab.num_rounds - 1;
    ab.phase = ABEND_FINAL;
    ab_places_table();
-   ab_history();
+   if (ab.num_players > 1) /* alone nobody has won an evening */
+      ab_history();
    ab_forget();
 }
 
@@ -770,6 +883,21 @@ void abend_result(char *s, size_t len, const abend_round_t *r, const abend_playe
       snprintf(s, len, "%d %s", p->value, r->unit);
 }
 
+/* Alone, before the mark is written: 5 for a new one, 3 for nearly or the first one, 1 for anything else */
+static unsigned ab_alone(const abend_player_t *a)
+{
+   bool there = ab.round.kind == ABEND_TIME ? a->reached : a->value > 0;
+   if (!there)
+      return a->value > 0 ? 1 : 0;
+   if (!ab.best)
+      return 3;
+   if (ab_better(a->reached, a->value))
+      return 5;
+   if (ab.round.kind == ABEND_TIME)
+      return (int64_t)a->value * 10 <= (int64_t)ab.best_value * 11 ? 3 : 1;
+   return (int64_t)a->value * 10 >= (int64_t)ab.best_value * 9 ? 3 : 1;
+}
+
 /* winner: of a duel; 2 is a draw */
 static void ab_turn_end(bool reached, int winner)
 {
@@ -791,6 +919,28 @@ static void ab_turn_end(bool reached, int winner)
       a->value   = ab.round.kind == ABEND_TIME && reached ? (int)ab_frames : ab_best;
       abend_result(res, sizeof(res), &ab.round, a);
       snprintf(msg, sizeof(msg), "%s: %s", reached ? "Geschafft" : "Zeit ist um", res);
+      if (ab.num_players == 1)
+         a->got = ab_alone(a);
+      if (ab_better(a->reached, a->value))
+      {
+         int i;
+         ab.best       = true;
+         ab.best_value = a->value;
+         strlcpy(ab.best_name, a->name, sizeof(ab.best_name));
+         ab_best_write();
+         if (ab.best_before) /* the first ones of a round have nothing to beat */
+         {
+            /* only who holds it in the end gets the point */
+            for (i = 0; i < ab.num_players; i++)
+            {
+               ab.records       -= ab.p[i].record ? 1 : 0;
+               ab.p[i].record    = false;
+            }
+            a->record = true;
+            ab.records++;
+            snprintf(msg, sizeof(msg), "Neue Bestmarke: %s", res);
+         }
+      }
    }
    retrorama_say(msg, 1300);
    RARCH_LOG("[Abend] turn %d of \"%s\" after %u frames: %s\n", ab.turn + 1, ab.round.id, ab_frames, msg);
