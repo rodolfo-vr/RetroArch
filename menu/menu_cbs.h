@@ -274,6 +274,10 @@ int action_cancel_pop_default(const char *path,
 int action_cancel_pop_with_new_pos(const char *path,
       const char *label, unsigned type, size_t idx, size_t new_idx);
 
+/* A game of the list on the screen, @i its row: its menu, or start it from there */
+bool menu_playlist_entry_open(size_t i);
+bool menu_playlist_entry_start(size_t i);
+
 int generic_action_ok_displaylist_push(const char *path, const char *new_path,
       const char *label, unsigned type, size_t idx, size_t entry_idx,
       unsigned action_type);

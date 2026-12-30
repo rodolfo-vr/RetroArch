@@ -8657,6 +8657,33 @@ static int action_ok_contentless_core_run(const char *path,
    return 0;
 }
 
+/* The menu of game @i of the list on the screen, as Ok opens it: over the game it
+ * is the quick menu, and closing the game comes back to it. */
+bool menu_playlist_entry_open(size_t i)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_t *list          = menu_st->entries.list
+         ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
+   struct item_file *item     = NULL;
+   if (!list || i >= list->size || list->list[i].type != FILE_TYPE_RPL_ENTRY)
+      return false;
+   item = &list->list[i];
+   generic_action_ok_displaylist_push(item->path, NULL, item->label,
+         item->type, i, item->entry_idx, ACTION_OK_DL_RPL_ENTRY);
+   return true;
+}
+
+/* ... and its first row, at once */
+bool menu_playlist_entry_start(size_t i)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   if (!menu_playlist_entry_open(i))
+      return false;
+   action_ok_playlist_entry_collection("", "", 0, 0,
+         menu_st->driver_data->rpl_entry_selection_ptr);
+   return true;
+}
+
 static int action_ok_state_slot_run(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
