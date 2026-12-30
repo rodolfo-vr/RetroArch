@@ -549,6 +549,7 @@ enum ozone_handle_flags2
 };
 
 #define KINO_TILES 24
+#define KINO_ROWS 8192  /* rows of any list that say whether there are mods */
 #define KINO_GAMES 2048 /* rows of a mixed list that name their system */
 #define KINO_SYSTEMS 32
 
@@ -629,12 +630,13 @@ struct ozone_handle
    char kino_art_shown[24];
    bool game_info;   /* the page about a game stands in for the full-screen thumbnails */
    bool game_info_left;   /* the cover is the left thumbnail */
+   bool kino_ok_plays;    /* the footer says so */
    bool kino_started;     /* the first page has been chosen */
    bool kino_rest;        /* drawing thread: over a game, in the dress of its console */
    retro_time_t kino_rest_since;
    float kino_rest_in;    /* 0 to 1, how far it has come up */
    size_t kino_back;      /* row a challenge was started from */
-   uint8_t kino_back_state; /* 1: started, 2: it runs, 0: nothing to come back to */
+   uint8_t kino_back_state; /* 3: started, 2: it runs, 0: nothing to come back to */
    retro_time_t kino_tile_since; /* the opening whose first tile has been chosen */
    uint8_t kino_tile_num; /* the menu over a game as tiles, 0: as a list */
    uint8_t kino_tile[KINO_TILES];      /* entry of each tile */
@@ -643,6 +645,7 @@ struct ozone_handle
     * thread asks for it and the main thread may let the playlist go meanwhile. */
    bool kino_mixed;
    uint8_t kino_game[KINO_GAMES];         /* row of the two below + 1 */
+   uint8_t kino_mods[KINO_ROWS];          /* how many mods there are of the game in this row */
    char kino_game_db[KINO_SYSTEMS][80];
    char kino_game_name[KINO_SYSTEMS][64];
 
@@ -3642,6 +3645,46 @@ static bool ozone_kino_is_mixed(ozone_handle_t *ozone, playlist_t *playlist)
       ozone->kino_game[i] = (uint8_t)(k + 1);
    }
    return num > 1;
+}
+
+/* A tag at the end of the row of a game of which there are mods, left of @value */
+static void ozone_kino_draw_mods(ozone_handle_t *ozone, gfx_display_t *p_disp,
+      void *userdata, unsigned video_dims, const file_list_t *list, size_t i,
+      const char *value, float right, float y, float alpha)
+{
+   char b[16];
+   float c[16];
+   int k, w, h, x, top;
+   font_data_impl_t *f = &ozone->fonts.entries_sublabel;
+   float s             = (float)VIDEO_SCALE_H(video_dims) / 1080.0f;
+   size_t idx          = list->list[i].entry_idx;
+
+   if (     !(ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+         || list->list[i].type != FILE_TYPE_RPL_ENTRY
+         || idx >= KINO_ROWS || !ozone->kino_mods[idx])
+      return;
+   k = ozone->kino_mods[idx];
+   snprintf(b, sizeof(b), k == 1 ? "1 MOD" : "%d MODS", k);
+   if (*value)
+      right -= font_driver_get_message_width(ozone->fonts.entries_label.font,
+            value, strlen(value), 1.0f) + 20.0f * s;
+   w   = font_driver_get_message_width(f->font, b, strlen(b), 1.0f) + (int)(24.0f * s);
+   h   = f->line_height + (int)(8.0f * s);
+   x   = (int)right - w;
+   top = (int)(y + (ozone->dimensions.entry_height - h) * 0.5f);
+   for (k = 0; k < 4; k++)
+   {
+      c[k * 4 + 0] = 1.0f;
+      c[k * 4 + 1] = 0.82f;
+      c[k * 4 + 2] = 0.30f;
+      c[k * 4 + 3] = alpha;
+   }
+   gfx_display_draw_quad(p_disp, userdata, video_dims, x, top,
+         VIDEO_SCALE_PACK((unsigned)w, (unsigned)h), video_dims, c, NULL);
+   gfx_display_draw_text(f->font, b, (float)x + 12.0f * s,
+         (float)top + 4.0f * s + f->line_ascender, video_dims,
+         COLOR_TEXT_ALPHA(0x231A05FF, (uint32_t)(alpha * 255.0f)),
+         TEXT_ALIGN_LEFT, 1.0f, false, 1.0f, false);
 }
 
 /* A bar of light in the system's colour, with a bright edge on the left */
@@ -7117,13 +7160,20 @@ border_iterate:
             entry,
             mymat);
 
+      if (!old_list && ozone_is_kino(ozone))
+         ozone_kino_draw_mods(ozone, p_disp, userdata, video_dims,
+               selection_buf, i, entry_value_ticker,
+               (float)ozone->dimensions_sidebar_width + entry_padding + x_offset
+                     + entry_width - ozone->dimensions.entry_icon_padding,
+               (float)y + scroll_y, alpha);
+
       y += OZONE_NODE_HEIGHT(node);
    }
 
    /* Text layer */
    font_flush(video_dims, &ozone->fonts.entries_label);
 
-   if (menu_show_sublabels)
+   if (menu_show_sublabels || ozone_is_kino(ozone))
       font_flush(video_dims, &ozone->fonts.entries_sublabel);
 }
 
@@ -8581,7 +8631,9 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
          v.matrix     = NULL;
          v.band       = false;
          v.sign       = false;
+         v.mods       = 0;
 #ifdef HAVE_CHEEVOS
+         v.mods       = menu_goals_mods();
          v.band       = menu_goals_available();
          v.sign       = menu_goals_versions();
 #endif
@@ -9553,9 +9605,11 @@ static enum menu_action ozone_parse_menu_entry_action(
          else if ((ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
                || (ozone->flags2 & OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS))
          {
+            /* From the page about a game to the entry's menu: favourites, saved states */
+            new_action     = ozone->game_info && (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+                  ? MENU_ACTION_OK : MENU_ACTION_NOOP;
             ozone->flags2 &= ~OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS;
             ozone_hide_fullscreen_thumbnails(ozone, true);
-            new_action     = MENU_ACTION_NOOP;
          }
          break;
       case MENU_ACTION_SCAN:
@@ -9866,12 +9920,31 @@ static enum menu_action ozone_parse_menu_entry_action(
          if (     (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
                || (ozone->flags2 & OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS))
          {
+            bool page      = ozone->game_info && (ozone->flags & OZONE_FLAG_IS_PLAYLIST);
             ozone->flags2 &= ~OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS;
             ozone_hide_fullscreen_thumbnails(ozone, true);
-            if (     (!(ozone->flags & OZONE_FLAG_IS_STATE_SLOT))
+            if (page && menu_playlist_entry_start(selection))
+               new_action  = MENU_ACTION_NOOP;
+            else if ((!(ozone->flags & OZONE_FLAG_IS_STATE_SLOT))
                   && (!(ozone->flags & OZONE_FLAG_IS_PLAYLIST))
                   && (!(ozone->flags & OZONE_FLAG_IS_EXPLORE_LIST)))
                new_action = MENU_ACTION_NOOP;
+            break;
+         }
+
+         /* A game shows its page first, the next Ok starts it */
+         if (     ozone_is_kino(ozone)
+               && (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+               && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+               && selection < selection_total
+               && selection_buf->list[selection].type == FILE_TYPE_RPL_ENTRY)
+         {
+#ifdef HAVE_CHEEVOS
+            menu_goals_enter();
+#endif
+            ozone->flags2 |= OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS;
+            ozone_show_fullscreen_thumbnails(ozone);
+            new_action     = MENU_ACTION_NOOP;
             break;
          }
 
@@ -10363,7 +10436,7 @@ static int ozone_menu_entry_action(
          && (ozone->flags & OZONE_FLAG_IS_PLAYLIST))
    {
       ozone->kino_back       = i;
-      ozone->kino_back_state = 1;
+      ozone->kino_back_state = 3;
    }
    if (     ozone_is_kino(ozone) && action != MENU_ACTION_NOOP
          && (  (ozone->game_info && menu_goals_action(action))
@@ -10832,6 +10905,7 @@ static void ozone_cache_footer_label(
  * menu language) and calculates pixel widths */
 static void ozone_cache_footer_labels(ozone_handle_t *ozone)
 {
+   ozone->kino_ok_plays = false;
    /* Just the resume icon or text too?
     * The former seems better to me. */
    /* ozone_cache_footer_label(ozone,
@@ -11170,10 +11244,27 @@ static void ozone_kino_back(ozone_handle_t *ozone)
    if (!ozone->kino_back_state)
       return;
    if (ozone->flags & OZONE_FLAG_LIBRETRO_RUNNING)
-      ozone->kino_back_state = 2;
-   else if (ozone->kino_back_state == 2)
    {
+      ozone->kino_back_state = 2;
+      /* over the game its own menu */
+      if (ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
+            | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS))
+      {
+         ozone->flags2 &= ~OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS;
+         ozone_hide_fullscreen_thumbnails(ozone, false);
+      }
+   }
+   else if (ozone->kino_back_state == 2 && !runloop_state_get_ptr()->content_switching)
+   {
+      const char *label      = NULL;
       ozone->kino_back_state = 0;
+      menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
+      /* it was started from the list: back there, past the entry's menu */
+      if (label && string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR))
+      {
+         action_cancel_pop_default(NULL, NULL, 0, 0);
+         return;
+      }
       if (     (ozone->flags & OZONE_FLAG_IS_PLAYLIST) && list
             && menu_st->selection_ptr == 0 && ozone->kino_back < list->size
             && list->list[ozone->kino_back].type == FILE_TYPE_RPL_ENTRY)
@@ -11182,9 +11273,6 @@ static void ozone_kino_back(ozone_handle_t *ozone)
          ozone_selection_changed(ozone, false);
       }
    }
-   /* the page of a game in the list was left, or OK meant the entry itself */
-   else if (!(ozone->flags & OZONE_FLAG_IS_PLAYLIST))
-      ozone->kino_back_state = 0;
 }
 
 static void ozone_game_info_render(ozone_handle_t *ozone)
@@ -12339,6 +12427,7 @@ OZONE_NOINLINE static void ozone_draw_header(
 {
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
    char title[NAME_MAX_LENGTH];
+   char page_title[sizeof(ozone->fullscreen_thumbnail_label)];
    gfx_animation_ctx_ticker_t ticker;
    gfx_animation_ctx_ticker_smooth_t ticker_smooth;
    unsigned ticker_x_offset                 = 0;
@@ -12379,6 +12468,11 @@ OZONE_NOINLINE static void ozone_draw_header(
    gfx_display_set_alpha(col, ozone->animations.alpha);
 
    /* Initial ticker configuration */
+   /* the page about a game names it as the lists do, "Weiterspielen" keeps the whole name */
+   strlcpy(page_title, ozone->fullscreen_thumbnail_label, sizeof(page_title));
+   if (ozone->game_info)
+      label_remove_parens_and_brackets(page_title);
+
    if (use_smooth_ticker)
    {
       ticker_smooth.idx           = p_anim->ticker_pixel_idx;
@@ -12550,7 +12644,7 @@ OZONE_NOINLINE static void ozone_draw_header(
       ticker_smooth.selected    = true;
       ticker_smooth.field_width = video_width - status_row_size;
       ticker_smooth.src_str     = (ozone->flags2 & OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS)
-            ? ozone->fullscreen_thumbnail_label
+            ? page_title
             : ozone->title;
       ticker_smooth.dst_str     = title;
       ticker_smooth.dst_str_len = sizeof(title);
@@ -12563,7 +12657,7 @@ OZONE_NOINLINE static void ozone_draw_header(
       ticker.s_len    = sizeof(title);
       ticker.len      = video_width - status_row_size / ozone->fonts.title.glyph_width;
       ticker.str      = (ozone->flags2 & OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS)
-            ? ozone->fullscreen_thumbnail_label
+            ? page_title
             : ozone->title;
       ticker.selected = true;
 
@@ -12631,6 +12725,28 @@ static void ozone_draw_footer(
 
    ozone->footer_labels.fullscreen_thumbnails.show =
          ozone_fullscreen_thumbnails_available(ozone, menu_st);
+
+   /* On the page about a game Ok plays it */
+   if (ozone->game_info != ozone->kino_ok_plays)
+   {
+      ozone_footer_label_t *ok = &ozone->footer_labels.ok;
+      ozone->kino_ok_plays     = ozone->game_info;
+      if (ozone->kino_ok_plays)
+      {
+         ok->str   = "Spielen";
+         ok->width = font_driver_get_message_width(ozone->fonts.footer.font,
+               ok->str, strlen(ok->str), 1.0f);
+         if (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+         {
+            ok        = &ozone->footer_labels.fullscreen_thumbnails;
+            ok->str   = "Mehr";
+            ok->width = font_driver_get_message_width(ozone->fonts.footer.font,
+                  ok->str, strlen(ok->str), 1.0f);
+         }
+      }
+      else
+         ozone_cache_footer_labels(ozone);
+   }
 
    ozone->footer_labels.metadata_override.show     =
             ozone->footer_labels.fullscreen_thumbnails.show
@@ -14720,6 +14836,11 @@ static void ozone_populate_entries(
       ozone->flags &= ~OZONE_FLAG_IS_PLAYLIST;
    ozone->kino_mixed = ozone_is_kino(ozone) && (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
          && ozone_kino_is_mixed(ozone, playlist_get_cached());
+#ifdef HAVE_CHEEVOS
+   if (ozone_is_kino(ozone))
+      menu_goals_mods_rows((ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+            ? playlist_get_cached() : NULL, ozone->kino_mods, KINO_ROWS);
+#endif
 
    if (     !(ozone->flags & OZONE_FLAG_IS_PLAYLIST)
          && string_is_equal(label, MENU_ENUM_LABEL_PLAYLISTS_TAB_STR))

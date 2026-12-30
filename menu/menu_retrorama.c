@@ -18,6 +18,7 @@
 
 #include "menu_retrorama.h"
 #include "menu_abend.h"
+#include "menu_cbs.h"
 #include "menu_game_info.h"
 #include "menu_input.h"
 #include "../retrorama.h"
@@ -74,6 +75,7 @@ typedef struct
    /* a row above the challenges, for games of which there are mods */
    rr_mod_t m[RR_MODS];
    int num_mods, mod;  /* 0: the original */
+   bool is_mod;        /* the game of the list is one itself */
    rr_goal_t g[RR_GOALS];
    rr_challenge_t c[RR_CHALLENGES];
 } rr_goals_t;
@@ -95,6 +97,8 @@ static char rr_db[256];
 static char *rr_mods_buf;             /* mods.tsv, read once until the menu goes */
 static bool rr_mods_read = false;
 static char rr_mods_last[2][PATH_MAX_LENGTH]; /* the mod started last, and the list of its console */
+static bool rr_enter = false;         /* the page opens by "play" */
+static bool rr_at_once = false;       /* it did, and the choice was made ready: back closes it */
 static size_t rr_mods_root;           /* as much of rr_game[1] is the folder with the games */
 
 /* Pictures: asked for by the main thread, kept until the context goes */
@@ -465,18 +469,71 @@ static bool rr_mods_is(const char *path, const char *file)
 }
 
 /* mods.tsv: "S file" starts a game, then "M file name label" for each of its mods */
+static void rr_mods_load(void)
+{
+   char p[PATH_MAX_LENGTH];
+   int64_t len  = 0;
+   if (rr_mods_read)
+      return;
+   rr_mods_read = true;
+   if (retrorama_path(p, sizeof(p), "mods.tsv", NULL) && path_is_valid(p))
+      filestream_read_file(p, (void**)&rr_mods_buf, &len);
+}
+
+void menu_goals_mods_rows(playlist_t *list, uint8_t *num, size_t max)
+{
+   enum { FILES = 256 };
+   static struct { const char *file; uint8_t num; } game[FILES];
+   char *copy, *line, *next;
+   int games = 0, k;
+   size_t i, n = list ? playlist_size(list) : 0;
+
+   memset(num, 0, max);
+   /* new mods come while the menu runs */
+   free(rr_mods_buf);
+   rr_mods_buf  = NULL;
+   rr_mods_read = false;
+   rr_mods_load();
+   if (!rr_mods_buf || !(copy = strdup(rr_mods_buf)))
+      return;
+   for (line = copy; line && *line; line = next)
+   {
+      char *f;
+      if ((next = strchr(line, '\n')))
+         *next++ = '\0';
+      line[strcspn(line, "\r")] = '\0';
+      f = rr_field(&line);
+      if (*f == 'S')
+      {
+         if (games == FILES)
+            break;
+         game[games].file  = rr_field(&line);
+         game[games++].num = 0;
+      }
+      else if (*f == 'M' && games && game[games - 1].num < RR_MODS)
+         game[games - 1].num++;
+   }
+   for (i = 0; i < n && i < max; i++)
+   {
+      const struct playlist_entry *entry = NULL;
+      playlist_get_index(list, i, &entry);
+      if (!entry || !entry->path)
+         continue;
+      for (k = 0; k < games; k++)
+         if (rr_mods_is(entry->path, game[k].file))
+         {
+            num[i] = game[k].num;
+            break;
+         }
+   }
+   free(copy);
+}
+
 static void rr_mods_select(const char *path)
 {
    char *copy, *line, *next;
    bool mine = false;
-   if (!rr_mods_read)
-   {
-      char p[PATH_MAX_LENGTH];
-      int64_t len  = 0;
-      rr_mods_read = true;
-      if (retrorama_path(p, sizeof(p), "mods.tsv", NULL) && path_is_valid(p))
-         filestream_read_file(p, (void**)&rr_mods_buf, &len);
-   }
+   rr_mods_load();
    if (!path || !rr_mods_buf || !(copy = strdup(rr_mods_buf)))
       return;
    for (line = copy; line && *line; line = next)
@@ -494,6 +551,8 @@ static void rr_mods_select(const char *path)
          if ((mine = rr_mods_is(path, f)))
             rr_mods_root = strlen(path) - strlen(f);
       }
+      else if (!mine && *f == 'M' && rr_mods_is(path, line ? rr_field(&line) : ""))
+         rr_g.is_mod = true;
       else if (mine && *f == 'M' && rr_g.num_mods < RR_MODS)
       {
          rr_mod_t *m = &rr_g.m[rr_g.num_mods];
@@ -505,6 +564,19 @@ static void rr_mods_select(const char *path)
       }
    }
    free(copy);
+}
+
+/* Opened by "play": the choice of the version is ready */
+static void rr_enter_now(void)
+{
+   if (rr_enter && rr_g.num_mods)
+   {
+      rr_g.focus = 0;
+      rr_g.mod   = 0;
+      rr_g.panel = false;
+      rr_at_once = true;
+   }
+   rr_enter = false;
 }
 
 /* ziele/<db>.tsv: "S file" starts a game, then "E id badge" and
@@ -520,7 +592,15 @@ void menu_goals_select(const char *db_name, const char *stem, const char *path,
       db_name = "";
    snprintf(key, sizeof(key), "%s|%s", db_name, stem);
    if (string_is_equal(key, rr_game[0]))
+   {
+      if (rr_enter)
+      {
+         rr_enter_now();
+         rr_goals_publish();
+      }
       return;
+   }
+   rr_at_once = false;
    strlcpy(rr_game[0], key, sizeof(rr_game[0]));
    strlcpy(rr_game[1], path      ? path      : "", sizeof(rr_game[1]));
    strlcpy(rr_game[2], core_path ? core_path : "", sizeof(rr_game[2]));
@@ -624,7 +704,16 @@ void menu_goals_select(const char *db_name, const char *stem, const char *path,
       free(copy);
    }
    rr_mods_select(path);
+   rr_enter_now();
    rr_goals_publish();
+}
+
+void menu_goals_enter(void) { rr_enter = true; }
+
+int menu_goals_mods(void)
+{
+   const rr_goals_t *g = &rr_goals_slot[retro_atomic_load_acquire_int(&rr_goals_front)];
+   return g->num_mods ? g->num_mods : g->is_mod ? -1 : 0;
 }
 
 void menu_goals_reset(void)
@@ -638,6 +727,8 @@ void menu_goals_reset(void)
    rr_game[0][0] = '\0';
    memset(&rr_g, 0, sizeof(rr_g));
    rr_g.focus    = -1;
+   rr_enter      = false;
+   rr_at_once    = false;
    rr_goals_publish();
 }
 
@@ -705,6 +796,11 @@ static void rr_launch(bool ordered, int mod)
       strlcpy(rr_mods_last[0], path,  sizeof(rr_mods_last[0]));
       strlcpy(rr_mods_last[1], rr_db, sizeof(rr_mods_last[1]));
    }
+   /* as from the entry's own menu, else the list would stand where the game rests */
+   menu_playlist_entry_open(menu_state_get_ptr()->selection_ptr);
+   if (menu_state_get_ptr()->driver_data) /* and it knows a mod as the game it stands over */
+      strlcpy(menu_state_get_ptr()->driver_data->deferred_path, path,
+            sizeof(menu_state_get_ptr()->driver_data->deferred_path));
    if (!task_push_load_content_from_playlist_from_menu(core, path,
          *label ? label : NULL, &info, NULL, NULL))
       retrorama_challenge_order_cancel();
@@ -787,6 +883,11 @@ bool menu_goals_action(enum menu_action action)
          break;
       case MENU_ACTION_CANCEL:
          rr_g.focus = -1;
+         if (rr_at_once) /* never went in, so it does not have to come out first */
+         {
+            rr_goals_publish();
+            return false;
+         }
          break;
       case MENU_ACTION_OK:
          if (rr_g.mod || rr_g.focus < above)

@@ -17,6 +17,7 @@
 #include <string/stdstring.h>
 
 #include "menu_game_info.h"
+#include "menu_system_style.h"
 #include "../configuration.h"
 #include "../gfx/gfx_surface.h"
 
@@ -493,8 +494,17 @@ void menu_game_info_select(const char *db_name, const char *content_path)
    {
       gi_load_levels();
       gi_load_index(db_name);
-      if (gi_read(g, stem))
-         g->serial = ++gi_serial;
+      /* A game without a record has its page too: the pictures, the console, a line */
+      gi_read(g, stem);
+      if (!*g->why && !*g->text)
+      {
+         const menu_system_style_t *style = menu_system_style_find(db_name);
+         snprintf(g->text, sizeof(g->text), "%s%s", style && *style->name
+               ? style->name : "", style && *style->name ? ": " : "");
+         strlcat(g->text, "Zu diesem Spiel gibt es noch keine Beschreibung. "
+               "Probier es einfach aus.", sizeof(g->text));
+      }
+      g->serial = ++gi_serial;
       gi_load_skin(&gi_page, db_name);
       gi_load_runner(&gi_page, g);
    }
@@ -847,6 +857,30 @@ static void gi_picture(const menu_game_info_view_t *v, gfx_thumbnail_t *t,
 #define GI_TAKE(slot) (*(gfx_surface_t * volatile *)&(slot))
 
 /* The page in the dress of its console */
+/* A tag on the edge of the frame at @mid, @y: are there mods of this game? */
+static void gi_draw_mods(const menu_game_info_view_t *v, float mid, float y, float s)
+{
+   char b[32];
+   int w, h;
+   bool any = v->mods != 0;
+   if (v->mods < 0)
+      strlcpy(b, "MOD", sizeof(b));
+   else if (!any)
+      strlcpy(b, "NOCH KEINE MODS", sizeof(b));
+   else
+      snprintf(b, sizeof(b), v->mods == 1 ? "1 MOD" : "%d MODS", v->mods);
+   w = gi_width(v->font_small, b, strlen(b)) + (int)(36 * s);
+   h = v->font_small->line_height + (int)(12 * s);
+   gi_quad(v, (int)mid - w / 2 - (int)(3 * s), (int)y - h / 2 - (int)(3 * s),
+         w + (int)(6 * s), h + (int)(6 * s), 0.05f, 0.04f, 0.10f, 1.0f);
+   if (any)
+      gi_quad(v, (int)mid - w / 2, (int)y - h / 2, w, h, 1.0f, 0.82f, 0.30f, 1.0f);
+   else
+      gi_quad(v, (int)mid - w / 2, (int)y - h / 2, w, h, 0.20f, 0.18f, 0.29f, 1.0f);
+   gi_text(v, v->font_small, b, (int)mid - w / 2 + (int)(18 * s),
+         (int)y - h / 2 + (int)(6 * s), any ? 0x231A05 : 0xB9B4CB);
+}
+
 static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
 {
    gfx_surface_t *back = GI_TAKE(gi_page.back);
@@ -870,6 +904,9 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
    uint32_t accent = 0xFFE27A;
    int i, pass;
    bool rated = *g->rating[0] != '\0' && !v->band;
+   bool facts = *g->year || *g->genre || *g->players || *g->modes || *g->maker
+         || (v->band && *g->rating[0]);
+   int level  = g->level ? g->level : 2; /* who waits where nobody has judged */
    float lh_t = v->font_text->line_height * 1.16f;
 
    if (GFX_SURFACE_HANDLE(back))
@@ -939,11 +976,11 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
          ly += (lh - 480.0f * s) * 0.5f;
       lh  = 480.0f * s;
    }
-   if (g->level)
-      gi_frame(v, left + in1, ly, lw, lh, s, true);
+   gi_frame(v, left + in1, ly, lw, lh, s, true);
 
-   gi_frame(v, rx + in2, y, rw, 114.0f * s, s, true);
-   ty = y + 126.0f * s;
+   if (facts)
+      gi_frame(v, rx + in2, y, rw, 114.0f * s, s, true);
+   ty = facts ? y + 126.0f * s : y;
    if (rated)
    {
       gi_frame(v, rx + in2, ty, rw, 104.0f * s, s, true);
@@ -1053,7 +1090,7 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
             if (text)
                gi_text(v, v->font_text, gi_draw.text.line[i], (int)tx, (int)yy, 0xFFFFFF);
       }
-      if (g->level && text)
+      if (text)
          for (i = 0; i < gi_draw.level.num; i++)
          {
             const char *l = gi_draw.level.line[i];
@@ -1061,14 +1098,14 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
                   (int)(left + in1 + (lw - gi_width(v->font_small, l, strlen(l))) * 0.5f),
                   (int)(ly + lh - 76.0f * s + i * v->font_small->line_height * 1.1f), 0xE4E6F0);
          }
-      if (g->level && !text)
+      if (!text)
       {
-         const gi_rect_t *f = &gi_d->rect[GI_FACE + g->level - 1];
-         const gi_rect_t *n = &gi_d->rect[GI_NAME + g->level - 1];
+         const gi_rect_t *f = &gi_d->rect[GI_FACE + level - 1];
+         const gi_rect_t *n = &gi_d->rect[GI_NAME + level - 1];
          float room = lh - 236.0f * s;  /* sign, lamps, name, two lines */
          float fs   = room / (float)(f->h ? f->h : 1);
          float pop  = gi_bounce((tg - 0.1f) / 0.4f);
-         float beat = sinf(tg * (2.6f + g->level * 0.9f));
+         float beat = sinf(tg * (2.6f + level * 0.9f));
          float fx, fy, k;
          if (fs > s)
             fs = s;
@@ -1086,7 +1123,7 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
             float q = g->level == 5 ? sinf(t * 31.0f) * 1.6f * s
                     : g->level == 4 ? sinf(t * 43.0f) * 2.2f * s : 0.0f;
             gi_put(v, f->x, f->y, f->w, f->h, fx - w * 0.5f + q, fy - o, w, o,
-                  g->level == 2 ? beat * 0.03f : 0.0f, false, pop > 1.0f ? 1.0f : pop);
+                  level == 2 ? beat * 0.03f : 0.0f, false, pop > 1.0f ? 1.0f : pop);
          }
          for (i = 0; i < GI_LEVELS; i++)
          {
@@ -1099,7 +1136,8 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
                   fy + 30.0f * s - b->h * s * p * 0.5f, b->w * s * p, b->h * s * p,
                   0.0f, false, 1.0f);
          }
-         gi_put(v, n->x, n->y, n->w, n->h, fx - n->w * s * 0.5f, fy + 56.0f * s,
+         if (g->level)
+            gi_put(v, n->x, n->y, n->w, n->h, fx - n->w * s * 0.5f, fy + 56.0f * s,
                n->w * s, n->h * s, 0.0f, false, 1.0f);
       }
    }
@@ -1109,6 +1147,7 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
    if (sh > 0.0f)
       gi_picture(v, v->title, rx + in2 + rw - 22.0f * s - sw * 0.5f,
             bot - 40.0f * s - sh, 420.0f * s, sh, &sw, &sh, true);
+   gi_draw_mods(v, left + in1 + lw * 0.5f, ch > 0.0f ? y + ch + 44.0f * s : ly + 4.0f * s, s);
 }
 
 bool menu_game_info_band(int *sign, uint32_t *accent, float *clock)
@@ -1158,7 +1197,8 @@ void menu_game_info_draw(const menu_game_info_view_t *v)
       gi_draw.font_gen = font_driver_get_generation();
       gi_wrap(&gi_draw.why,   v->font_text,  gi_draw.g.why,        width, 4);
       gi_wrap(&gi_draw.text,  v->font_text,  gi_draw.g.text,       width, GI_LINES);
-      gi_wrap(&gi_draw.level, v->font_small, gi_draw.g.level_text,
+      gi_wrap(&gi_draw.level, v->font_small, skin && !gi_draw.g.level
+            ? "Noch nicht eingestuft" : gi_draw.g.level_text,
             skin ? (int)(390.0f * s) : *gi_draw.g.rating[0] ? gi_draw.narrow : width, 2);
    }
    if (gi_draw.opened != gi_opened)

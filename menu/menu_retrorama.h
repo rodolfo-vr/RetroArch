@@ -15,6 +15,8 @@
 #include "../gfx/font_driver.h"
 #include "../gfx/gfx_display.h"
 
+#include "../playlist.h"
+
 RETRO_BEGIN_DECLS
 
 /* Profiles ("who plays?", ranks) and what there is to reach in a game.
@@ -66,6 +68,13 @@ void menu_goals_reset(void);
 bool menu_goals_available(void);
 /* Drawing thread: there are mods of this game, the box on the right has a sign of its own. */
 bool menu_goals_versions(void);
+/* Main thread, before the page opens by "play": with mods the choice between them is under
+ * the thumb at once, and one step back closes the page. */
+void menu_goals_enter(void);
+/* Drawing thread: how many mods, -1: this is one itself. */
+int menu_goals_mods(void);
+/* Main thread, for a new list: the number of mods of each of its first @max games. */
+void menu_goals_mods_rows(playlist_t *list, uint8_t *num, size_t max);
 /* The list of the console for a mod started from the page of its original, which is in
  * no list under this path. NULL: no such file. */
 const char *menu_goals_mod_db(const char *path);
