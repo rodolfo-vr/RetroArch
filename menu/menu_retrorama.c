@@ -18,6 +18,7 @@
 
 #include "menu_retrorama.h"
 #include "menu_abend.h"
+#include "menu_wuerfel.h"
 #include "menu_cbs.h"
 #include "menu_game_info.h"
 #include "menu_input.h"
@@ -54,6 +55,8 @@ typedef struct
    retrorama_title_t t[RETRORAMA_TITLES]; /* of the one whose page it is */
    int num_titles, title;
    bool party; /* there are rounds for a Spieleabend */
+   bool dice;  /* there are games for "Überrasch mich" */
+   bool low;   /* below the cards, on that button */
 } rr_page_t;
 
 /* Another version of the game: what is chosen, and how the lists call it */
@@ -181,6 +184,7 @@ void menu_retrorama_context_destroy(void)
 {
    int i;
    rr_lost = rr_abend_tex = true;
+   menu_wuerfel_context_destroy();
    rr_old_free();
    for (i = 0; i < RR_TEX; i++)
    {
@@ -236,19 +240,24 @@ static void rr_open(int page)
    rr_p.num_ranks = (int)retrorama_ranks(rr_p.rank, RETRORAMA_RANKS);
    rr_p.sel       = 0;
    rr_p.party     = page == RR_PICK && menu_abend_possible();
+   rr_p.dice      = page == RR_PICK && menu_wuerfel_possible();
+   rr_p.low       = false;
    for (i = 0; i < rr_p.num; i++)
       if (string_is_equal(rr_p.p[i].id, id))
          rr_p.sel = i;
    rr_publish();
 }
 
-bool menu_retrorama_active(void) { return rr_p.page != RR_NONE || menu_abend_active(); }
+bool menu_retrorama_active(void) { return rr_p.page != RR_NONE || menu_abend_active() || menu_wuerfel_active(); }
 
 void menu_retrorama_render(void)
 {
    char root[DIR_MAX_LENGTH];
    if (rr_decided)
+   {
       menu_abend_render();
+      menu_wuerfel_render();
+   }
    menu_title_render(rr_p.page != RR_NONE || menu_abend_title(), rr_hurry || rr_p.page == RR_PROFILE || menu_abend_active());
    if (rr_old_time && cpu_features_get_time_usec() - rr_old_time > 500000)
       rr_old_free();
@@ -341,9 +350,17 @@ bool menu_retrorama_action(enum menu_action action, bool on_main)
    retrorama_profile_t *p;
    if (menu_abend_active())
       return menu_abend_action(action);
+   if (menu_wuerfel_active())
+      return menu_wuerfel_action(action);
    if (rr_p.page == RR_NONE)
    {
       char root[DIR_MAX_LENGTH];
+      if (     on_main && action == MENU_ACTION_START && menu_wuerfel_possible()
+            && !(runloop_get_flags() & RUNLOOP_FLAG_CORE_RUNNING))
+      {
+         menu_wuerfel_open(NULL, 0);
+         return true;
+      }
       /* Not over a game: its saves would stay with one player, its achievements go to the other */
       if (     !on_main || action != MENU_ACTION_SEARCH
             || (runloop_get_flags() & RUNLOOP_FLAG_CORE_RUNNING)
@@ -388,8 +405,21 @@ bool menu_retrorama_action(enum menu_action action, bool on_main)
       rr_publish();
       return true;
    }
+   if (rr_p.dice && p && (action == MENU_ACTION_START || (rr_p.low && action == MENU_ACTION_OK)))
+   {
+      retrorama_profile_set(p->id);
+      rr_game[0][0] = '\0';
+      rr_p.page     = RR_NONE;
+      rr_publish();
+      menu_wuerfel_open(NULL, 0);
+      return true;
+   }
    switch (action)
    {
+      case MENU_ACTION_DOWN:
+      case MENU_ACTION_UP:
+         rr_p.low = action == MENU_ACTION_DOWN && rr_p.dice && p;
+         break;
       case MENU_ACTION_LEFT:
          if (rr_p.sel > 0)
             rr_p.sel--;
@@ -397,6 +427,8 @@ bool menu_retrorama_action(enum menu_action action, bool on_main)
       case MENU_ACTION_RIGHT:
          if (rr_p.sel < rr_p.num && rr_p.sel < RR_MAX_PROFILES - 1)
             rr_p.sel++;
+         if (rr_p.sel == rr_p.num)
+            rr_p.low = false;
          break;
       case MENU_ACTION_OK:
          if (!p)
@@ -886,6 +918,12 @@ static void rr_mark_row(const char *path)
    }
 }
 
+void menu_goals_started(const char *path, const char *db_name)
+{
+   strlcpy(rr_mods_last[0], path, sizeof(rr_mods_last[0]));
+   snprintf(rr_mods_last[1], sizeof(rr_mods_last[1]), "%s.lpl", db_name);
+}
+
 const char *menu_goals_mod_db(const char *path)
 {
    return path && *rr_mods_last[1] && string_is_equal(path, rr_mods_last[0]) ? rr_mods_last[1] : NULL;
@@ -1147,6 +1185,7 @@ static void rr_draw_pick(const menu_retrorama_view_t *v, const rr_page_t *p, boo
 {
    static const char * const hint[]  = {"A", "Los geht's", "Y", "Profil ansehen", "X", "Spieleabend"};
    static const char * const hint2[] = {"A", "Anlegen", "B", "Zurück"};
+   static const char * const hint3[] = {"A", "Ein Spiel würfeln", "B", "Zurück"};
    float s   = rr_s(v);
    int W     = (int)VIDEO_SCALE_W(v->video_dims);
    int num   = p->num + (p->num < RR_MAX_PROFILES ? 1 : 0);
@@ -1169,7 +1208,7 @@ static void rr_draw_pick(const menu_retrorama_view_t *v, const rr_page_t *p, boo
    for (i = first; i < first + shown; i++, x += cw + gap)
    {
       int mid = x + cw / 2, y = top;
-      bool on = i == p->sel;
+      bool on = i == p->sel && !p->low;
       if (title)
          rr_quad(v, x, top, cw, ch, on ? 0x2A2148 : 0x120D22, on ? 0.90f : 0.80f);
       else
@@ -1201,8 +1240,21 @@ static void rr_draw_pick(const menu_retrorama_view_t *v, const rr_page_t *p, boo
          rr_text(v, v->font_small, b, mid, y, 0xB9B4C8, 1.0f, 1);
       }
    }
+   if (p->dice && p->sel < p->num)
+   {
+      /* the button below the cards, for whoever is chosen */
+      int w = (int)(470 * s), h = (int)(84 * s), y = top + ch + (int)(28 * s), d = (int)(48 * s);
+      x = (W - w) / 2;
+      rr_quad(v, x, y, w, h, p->low ? 0x6D4FC4 : 0x120D22, p->low ? 1.0f : 0.84f);
+      if (p->low)
+         rr_edge(v, x, y, w, h, (int)(4 * s), 0xFFFFFF, 1.0f);
+      menu_wuerfel_die(v, x + (int)(44 * s), y + (h - d) / 2, d, 5, 1.0f);
+      rr_text(v, v->font_text, "Überrasch mich", x + (int)(120 * s), y + (h - v->font_text->line_height) / 2, 0xFFFFFF, 1.0f, 0);
+   }
    if (p->sel == p->num)
       rr_foot(v, hint2, 2);
+   else if (p->low)
+      rr_foot(v, hint3, 2);
    else
       rr_foot(v, hint, p->party ? 3 : 2);
 }
@@ -1281,7 +1333,7 @@ void menu_retrorama_draw(const menu_retrorama_view_t *v)
    static rr_page_t p; /* the drawing thread's copy */
    float s = rr_s(v);
    int W   = (int)VIDEO_SCALE_W(v->video_dims), H = (int)VIDEO_SCALE_H(v->video_dims);
-   if (menu_abend_draw(v))
+   if (menu_abend_draw(v) || menu_wuerfel_draw(v))
       return;
    p       = rr_page_slot[retro_atomic_load_acquire_int(&rr_page_front)];
    if (p.page == RR_NONE || W < 640)
@@ -1317,7 +1369,7 @@ void menu_retrorama_draw(const menu_retrorama_view_t *v)
 void menu_retrorama_draw_chip(const menu_retrorama_view_t *v, int right, int y, int h)
 {
    const rr_page_t *p = &rr_page_slot[retro_atomic_load_acquire_int(&rr_page_front)];
-   if (!*p->me.name || p->page != RR_NONE || menu_abend_drawn())
+   if (!*p->me.name || p->page != RR_NONE || menu_abend_drawn() || menu_wuerfel_drawn())
       return;
    rr_text(v, v->font_text, p->me.name, right, y + (h - v->font_text->line_height) / 2, 0xE8DEFF, 1.0f, 2);
    rr_avatar(v, p->me.avatar, p->me.level, right - rr_width(v->font_text, p->me.name) - h - h / 6, y, h, 1.0f);

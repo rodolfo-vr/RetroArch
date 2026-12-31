@@ -524,6 +524,8 @@ void menu_game_info_reset(void)
    gi_levels[0][0] = '\0';
 }
 
+void menu_game_info_again(void) { gi_opened++; }
+
 void menu_game_info_tick(void)
 {
    int i;
@@ -875,6 +877,8 @@ static void gi_tag(const menu_game_info_view_t *v, const char *b, float mid, flo
 static void gi_draw_mods(const menu_game_info_view_t *v, float mid, float y, float s)
 {
    char b[32];
+   if (v->mods < -1) /* nobody has looked */
+      return;
    if (v->mods < 0)
       strlcpy(b, "MOD", sizeof(b));
    else if (!v->mods)
@@ -929,11 +933,12 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
    float y, cw, ch, sw, sh, ty, h, x;
    float ly, lh;
    uint32_t accent = 0xFFE27A;
+   bool band  = v->band || v->foot;
    int i, pass;
-   bool rated = *g->rating[0] != '\0' && !v->band;
+   bool rated = *g->rating[0] != '\0' && !band;
    char who[16];
    bool facts = *g->year || *g->genre || *gi_players(v, g->players, who, sizeof(who)) || *g->modes || *g->maker
-         || (v->band && *g->rating[0]);
+         || (band && *g->rating[0]);
    int level  = g->level ? g->level : 2; /* who waits where nobody has judged */
    float lh_t = v->font_text->line_height * 1.16f;
 
@@ -981,6 +986,8 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
       }
    }
 
+   if (v->bare)
+      return;
    gi_begin(tex, (float)VIDEO_SCALE_W(tex->dims), (float)VIDEO_SCALE_H(tex->dims));
 
    /* Sizes first: frames go into one draw, letters and pictures on top */
@@ -1019,7 +1026,7 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
       h += 34.0f * s + gi_draw.why.num * lh_t + (gi_draw.text.num ? 16.0f * s : 0.0f);
    if (gi_draw.text.num)
       h += 34.0f * s + gi_draw.text.num * lh_t;
-   if (v->band)
+   if (band)
    {
       /* long texts move together above the band */
       float most = 682.0f * s - ty;
@@ -1029,8 +1036,13 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
          lh_t -= (h - most) / lines;
          h     = most;
       }
+      if (v->foot)
+         gi_frame(v, 560.0f * s + in2, 690.0f * s, vw - 610.0f * s, 300.0f * s, s, true);
+      else
+      {
       gi_frame(v, 560.0f * s + in2, 690.0f * s, 488.0f * s, 300.0f * s, s, true);
       gi_frame(v, 1054.0f * s + in2, 690.0f * s, vw - 1104.0f * s, 300.0f * s, s, true);
+      }
    }
    if (gi_draw.why.num || gi_draw.text.num)
       gi_frame(v, rx + in2, ty, rw, h, s, true);
@@ -1039,7 +1051,7 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
    sw = sh = 0.0f;
    {
       float room = bot - 18.0f * s - (ty + h + 18.0f * s) - 44.0f * s;
-      if (room > 150.0f * s && !v->band)
+      if (room > 150.0f * s && !band)
       {
          if (room > 270.0f * s)
             room = 270.0f * s;
@@ -1062,7 +1074,7 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
       x = gi_fact(v, GI_S_YEAR,    g->year,    tx, y + 26.0f * s, s, text);
       x = gi_fact(v, GI_S_GENRE,   g->genre,   x,  y + 26.0f * s, s, text);
       x = gi_fact(v, GI_S_PLAYERS, gi_players(v, g->players, who, sizeof(who)), x,  y + 26.0f * s, s, text);
-      if (v->band && *g->rating[0])
+      if (band && *g->rating[0])
          x = gi_fact(v, GI_S_RATING, g->rating[0], x, y + 26.0f * s, s, text);
       if (v->band && !text)
       {
@@ -1242,6 +1254,8 @@ void menu_game_info_draw(const menu_game_info_view_t *v)
       gi_draw_skin(v, tex);
       return;
    }
+   if (v->bare || !v->color)
+      return;
 
    /* Night, with the light of the system on the left */
    {

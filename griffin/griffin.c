@@ -1720,6 +1720,7 @@ MENU
 #ifdef HAVE_CHEEVOS
 #include "../menu/menu_retrorama.c"
 #include "../menu/menu_abend.c"
+#include "../menu/menu_wuerfel.c"
 #endif
 #endif
 

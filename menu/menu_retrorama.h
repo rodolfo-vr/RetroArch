@@ -87,6 +87,8 @@ uint8_t menu_goals_players_page(void);
 /* The list of the console for a mod started from the page of its original, which is in
  * no list under this path. NULL: no such file. */
 const char *menu_goals_mod_db(const char *path);
+/* Main thread: the same for a game started from no list at all. */
+void menu_goals_started(const char *path, const char *db_name);
 bool menu_goals_action(enum menu_action action);
 void menu_goals_draw(const menu_retrorama_view_t *v, float alpha, uint32_t accent);
 

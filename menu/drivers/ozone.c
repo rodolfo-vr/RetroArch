@@ -49,6 +49,7 @@
 #ifdef HAVE_CHEEVOS
 #include "../menu_retrorama.h"
 #include "../../retrorama.h"
+#include "../menu_wuerfel.h"
 #endif
 
 #include "../../msg_hash_lbl_str.h"
@@ -11382,6 +11383,11 @@ static void ozone_kino_place(ozone_handle_t *ozone)
                   | MENU_ST_FLAG_PENDING_ENV_SHUTDOWN_FLUSH)))
          return;
       ozone->kino_place_state = 0;
+      if (string_is_equal(ozone->kino_place.list, WUERFEL_LIST))
+      {
+         menu_wuerfel_open(ozone->kino_place.game, (unsigned)ozone->kino_place.row);
+         return;
+      }
       for (i = 0; i <= ozone->system_tab_end + ozone->horizontal_list.size; i++)
       {
          const char *file = NULL;
@@ -11441,6 +11447,9 @@ static void ozone_kino_place(ozone_handle_t *ozone)
             config_get_ptr()->bools.ozone_collapse_sidebar, true);
       return;
    }
+
+   if (menu_wuerfel_active())
+      return; /* it says itself where to come back to */
 
    if (rows)
    {

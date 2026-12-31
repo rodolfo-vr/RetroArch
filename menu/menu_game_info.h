@@ -37,7 +37,9 @@ typedef struct
    float alpha;
    bool band;                      /* the foot of the page belongs to the goals */
    bool sign;                      /* the goals bring the sign of the box on the right */
-   int mods;                       /* how many there are, -1: it is one itself */
+   bool foot;                      /* the foot of the page belongs to the dice, in one frame */
+   bool bare;                      /* nothing but the world of the console */
+   int mods;                       /* how many there are, -1: it is one itself, -2: not said */
    int players;                    /* how many can play at the same time, 0: no tag */
    int turns;                      /* 1: they take turns, 2: only with a cable, so alone here */
 } menu_game_info_view_t;
@@ -46,6 +48,8 @@ typedef struct
 void menu_game_info_select(const char *db_name, const char *content_path);
 /* Main thread. Forget everything, the files are read again. */
 void menu_game_info_reset(void);
+/* Main thread. The page comes in once more. */
+void menu_game_info_again(void);
 /* The name a game has in our files: that of its file, without extension. */
 void menu_game_info_stem(char *s, size_t len, const char *path);
 /* Main thread, each frame, page or not: frees what is no longer drawn. */
