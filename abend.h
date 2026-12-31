@@ -35,6 +35,7 @@ typedef struct
    unsigned seconds, console;
    int kind;
    bool there;      /* the game is in the list */
+   bool boss;       /* a fight against a boss: these can be an evening of their own */
    const char *goal, *out, *value;
 } abend_round_t;
 
@@ -65,6 +66,7 @@ typedef struct
    bool broken;                       /* the last turn was stopped, it is put again */
    bool failed;                       /* the game did not start */
    bool duels;                        /* two controllers */
+   bool bosses;                       /* "Best of Bosse": nothing but bosses */
    bool best;                         /* there is a best mark of this round */
    bool best_before;                  /* and there was when the round began */
    int best_value;                    /* frames or what was counted */
@@ -74,13 +76,13 @@ typedef struct
    abend_round_t round;               /* the one that is on */
 } abend_t;
 
-/* How many rounds could be played; reads the list the first time. duels: with two controllers */
-unsigned abend_available(bool duels);
+/* How many rounds could be played; reads the list the first time. duels: with two controllers; bosses: only those */
+unsigned abend_available(bool duels, bool bosses);
 /* An evening that was left and is not older than a day */
 bool abend_unfinished(void);
 bool abend_continue(void);
 /* One player alone plays against the best marks */
-bool abend_begin(const abend_player_t *p, int num, int rounds, bool duels);
+bool abend_begin(const abend_player_t *p, int num, int rounds, bool duels, bool bosses);
 /* The same people once more, with other rounds */
 bool abend_again(void);
 /* Lays or takes back the joker of whose turn it is; false if that is not possible */

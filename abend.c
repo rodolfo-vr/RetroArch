@@ -1,7 +1,7 @@
 /* Retrorama, "Spieleabend": see abend.h.
  *
  *   <root>/abend/runden.tsv     one round a line, see runden.py: id, kind, list, console, file, seconds, badge, name,
- *                               rule, goal, out, value, unit, start
+ *                               rule, goal, out, value, unit, start, group ("boss" or nothing)
  *   <root>/abend/<start>.state  where it starts
  *   <root>/abend/stand.tsv      the evening that is on
  *   <root>/abend/zuletzt.tsv    what was played last, those come back late
@@ -166,6 +166,7 @@ static void ab_pool_read(void)
       r->value   = ab_field(&line);
       strlcpy(r->unit,  ab_field(&line), sizeof(r->unit));
       strlcpy(r->start, ab_field(&line), sizeof(r->start));
+      r->boss    = !strcmp(ab_field(&line), "boss");
       if (*r->start && r->seconds)
          ab_pool_num++;
    }
@@ -190,13 +191,19 @@ static void ab_pool_read(void)
    RARCH_LOG("[Abend] %d rounds, %d can be played.\n", ab_pool_num, k);
 }
 
-unsigned abend_available(bool duels)
+/* Everybody fights a boss alone, two controllers change nothing there */
+static bool ab_fits(const abend_round_t *r, bool duels, bool bosses)
+{
+   return r->there && (bosses ? r->boss && r->kind != ABEND_DUEL : duels || r->kind != ABEND_DUEL);
+}
+
+unsigned abend_available(bool duels, bool bosses)
 {
    int i;
    unsigned n = 0;
    ab_pool_read();
    for (i = 0; i < ab_pool_num; i++)
-      if (ab_pool[i].there && (duels || ab_pool[i].kind != ABEND_DUEL))
+      if (ab_fits(&ab_pool[i], duels, bosses))
          n++;
    return n;
 }
@@ -218,8 +225,8 @@ static void ab_save(void)
    char s[4096];
    size_t n;
    int i;
-   n = snprintf(s, sizeof(s), "V\t1\t%lld\t%d\t%d\t%d\t%u\n", (long long)time(NULL), ab.at, ab.num_rounds,
-         ab.duels ? 1 : 0, ab.records);
+   n = snprintf(s, sizeof(s), "V\t1\t%lld\t%d\t%d\t%d\t%u\t%d\n", (long long)time(NULL), ab.at, ab.num_rounds,
+         ab.duels ? 1 : 0, ab.records, ab.bosses ? 1 : 0);
    for (i = 0; i < ab.num_players && n < sizeof(s); i++)
       n += snprintf(s + n, sizeof(s) - n, "P\t%s\t%s\t%d\t%d\t%u\t%d\n",
             ab.p[i].id, ab.p[i].name, ab.p[i].avatar, ab.p[i].level, ab.p[i].points, ab.p[i].joker_gone ? 1 : 0);
@@ -387,7 +394,7 @@ static bool ab_in_text(const char *text, const char *id)
    return false;
 }
 
-bool abend_begin(const abend_player_t *p, int num, int rounds, bool duels)
+bool abend_begin(const abend_player_t *p, int num, int rounds, bool duels, bool bosses)
 {
    int cand[ABEND_POOL], n = 0, i, k;
    char path[PATH_MAX_LENGTH], *old;
@@ -397,7 +404,7 @@ bool abend_begin(const abend_player_t *p, int num, int rounds, bool duels)
    if (num < 2)
       duels = false;
    for (i = 0; i < ab_pool_num; i++)
-      if (ab_pool[i].there && (duels || ab_pool[i].kind != ABEND_DUEL))
+      if (ab_fits(&ab_pool[i], duels, bosses))
          cand[n++] = i;
    if (!n)
       return false;
@@ -424,7 +431,8 @@ bool abend_begin(const abend_player_t *p, int num, int rounds, bool duels)
    if (rounds > n)
       rounds = n;
    memset(&ab, 0, sizeof(ab));
-   ab.duels = duels;
+   ab.duels  = duels;
+   ab.bosses = bosses;
    /* never the same game twice in a row, and no two duels, as long as there is something else */
    for (ab.num_rounds = 0; ab.num_rounds < rounds; ab.num_rounds++)
    {
@@ -468,11 +476,11 @@ bool abend_again(void)
 {
    abend_player_t p[ABEND_PLAYERS];
    int num = ab.num_players, rounds = ab.num_rounds;
-   bool duels = ab.duels;
+   bool duels = ab.duels, bosses = ab.bosses;
    if (ab.phase != ABEND_FINAL)
       return false;
    memcpy(p, ab.p, sizeof(p));
-   return abend_begin(p, num, rounds, duels);
+   return abend_begin(p, num, rounds, duels, bosses);
 }
 
 static bool ab_stand_read(bool take)
@@ -495,6 +503,7 @@ static bool ab_stand_read(bool take)
          want = atoi(ab_field(&line));
          t.duels   = atoi(ab_field(&line)) != 0;
          t.records = (unsigned)strtoul(ab_field(&line), NULL, 10);
+         t.bosses  = atoi(ab_field(&line)) != 0;
          ok   = (long long)time(NULL) - when < 86400;
       }
       else if (*f == 'P' && t.num_players < ABEND_PLAYERS)
