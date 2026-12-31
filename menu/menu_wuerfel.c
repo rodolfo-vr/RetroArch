@@ -553,10 +553,10 @@ static void wu_draw_reel(const menu_retrorama_view_t *v, const wu_view_t *p, flo
    for (i = 0; i < WU_REEL; i++)
    {
       float off = (float)i - at;
-      float far = off < 0.0f ? -off : off;
-      if (far < 2.0f)
+      float dist = off < 0.0f ? -off : off;
+      if (dist < 2.0f)
          rr_text(v, v->font_title, wu_cut(v->font_title, p->reel[i], b, sizeof(b), w - (int)(60 * s)), W / 2, mid + (int)(off * h) - v->font_title->line_height / 2,
-               far < 0.5f ? 0xFFFFFF : 0x8C7FB5, 1.0f - far * 0.45f, 1);
+               dist < 0.5f ? 0xFFFFFF : 0x8C7FB5, 1.0f - dist * 0.45f, 1);
    }
    rr_edge(v, x, mid - h * 5 / 2, w, h * 5, (int)(4 * s), 0x5B4A94, 1.0f);
    rr_edge(v, x, mid - h / 2, w, h, (int)(5 * s), u >= 1.0f && (int)(t * 12.0f) & 1 ? 0xFFFFFF : 0xFFD34D, 1.0f);
