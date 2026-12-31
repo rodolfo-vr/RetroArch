@@ -127,6 +127,7 @@
 
 #ifdef HAVE_MENU
 #include "menu/menu_driver.h"
+#include "menu/menu_klang.h"
 #endif
 
 #include "location_driver.h"
@@ -4769,6 +4770,9 @@ bool command_event(enum event_command cmd, void *data)
 #if defined(HAVE_AUDIOMIXER) && defined(HAVE_MENU)
                /* Menu sounds require audio reinit. */
                else if (settings->bools.audio_enable_menu
+#ifdef HAVE_CHEEVOS
+                     && !klang_there()
+#endif
                      && (reinit_flags & DRIVER_MENU_MASK))
                   command_event(CMD_EVENT_AUDIO_REINIT, NULL);
 #endif
@@ -6958,6 +6962,9 @@ void main_exit(void *args)
    settings_t     *settings     = config_get_ptr();
 
    retroarch_drain_tasks_for_exit();
+#if defined(HAVE_MENU) && defined(HAVE_CHEEVOS)
+   klang_deinit();
+#endif
 #ifdef HAVE_CLOUDSYNC
    /* A blocking cloud sync driver's worker: one bounded wait on the
     * way out, so no driver call runs into the teardown below. */

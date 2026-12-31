@@ -48,6 +48,7 @@
 #include <playlists/label_sanitization.h>
 #ifdef HAVE_CHEEVOS
 #include "../menu_retrorama.h"
+#include "../menu_klang.h"
 #include "../../retrorama.h"
 #include "../menu_wuerfel.h"
 #endif
@@ -10498,7 +10499,7 @@ static bool ozone_kino_tiles_action(ozone_handle_t *ozone, enum menu_action acti
    return true;
 }
 
-static int ozone_menu_entry_action(
+static int ozone_menu_entry_action_do(
       void *userdata,
       menu_entry_t *entry,
       size_t i,
@@ -10557,6 +10558,75 @@ static int ozone_menu_entry_action(
 #ifdef HAVE_CHEEVOS
    }
 #endif
+}
+
+#ifdef HAVE_CHEEVOS
+/* What a key can move: if it is the same afterwards, the key makes no sound. */
+static size_t ozone_klang_place(const struct menu_state *menu_st)
+{
+   const ozone_handle_t *ozone = (const ozone_handle_t*)menu_st->userdata;
+   size_t place                = menu_st->selection_ptr * 31;
+   if (menu_st->entries.list)
+      place += MENU_LIST_GET_STACK_SIZE(menu_st->entries.list, 0);
+   if (ozone)
+      place = place * 31 + ozone->categories_selection_ptr * 2
+            + ((ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR) ? 1 : 0);
+   return place;
+}
+#endif
+
+static int ozone_menu_entry_action(
+      void *userdata,
+      menu_entry_t *entry,
+      size_t i,
+      enum menu_action action)
+{
+#ifdef HAVE_CHEEVOS
+   static bool within          = false; /* an entry can pass a key on */
+   struct menu_state *menu_st  = menu_state_get_ptr();
+   const ozone_handle_t *ozone = (const ozone_handle_t*)userdata;
+   if (action != MENU_ACTION_NOOP && !within)
+   {
+      size_t place = ozone_klang_place(menu_st);
+      bool page    = ozone->game_info || menu_retrorama_active();
+      int ret;
+      klang_touched();
+      if (action == MENU_ACTION_OK || action == MENU_ACTION_START
+            || action == MENU_ACTION_SCAN || action == MENU_ACTION_SEARCH)
+         klang_tone(KLANG_OK); /* before: what it starts has a tone of its own */
+      within = true;
+      ret    = ozone_menu_entry_action_do(userdata, entry, i, action);
+      within = false;
+      /* the menu may be another one now */
+      if (!page && place == ozone_klang_place(menu_st) && action != MENU_ACTION_INFO)
+         return ret;
+      switch (action)
+      {
+         case MENU_ACTION_UP:
+         case MENU_ACTION_LEFT:
+         case MENU_ACTION_SCROLL_UP:
+         case MENU_ACTION_SCROLL_HOME:
+            klang_tone(KLANG_UP);
+            break;
+         case MENU_ACTION_DOWN:
+         case MENU_ACTION_RIGHT:
+         case MENU_ACTION_SCROLL_DOWN:
+         case MENU_ACTION_SCROLL_END:
+            klang_tone(KLANG_DOWN);
+            break;
+         case MENU_ACTION_CANCEL:
+            klang_tone(KLANG_CANCEL);
+            break;
+         case MENU_ACTION_INFO:
+            klang_tone(KLANG_NOTICE);
+            break;
+         default:
+            break;
+      }
+      return ret;
+   }
+#endif
+   return ozone_menu_entry_action_do(userdata, entry, i, action);
 }
 
 static void ozone_menu_animation_update_time(

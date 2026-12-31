@@ -55,6 +55,12 @@
 #ifdef HAVE_AUDIOMIXER
 #include <audio/audio_mixer.h>
 #include "../tasks/task_audio_mixer.h"
+#if defined(HAVE_MENU) && defined(HAVE_CHEEVOS)
+#include "../menu/menu_klang.h"
+#define AUDIO_KLANG_THERE() klang_there()
+#else
+#define AUDIO_KLANG_THERE() false
+#endif
 #endif
 #ifdef HAVE_DSP_FILTER
 #include <audio/dsp_filter.h>
@@ -8645,7 +8651,7 @@ void audio_driver_load_system_sounds(void)
    char sounds_fallback_path[PATH_MAX_LENGTH];
    settings_t *settings                  = config_get_ptr();
    const char *dir_assets                = settings->paths.directory_assets;
-   const bool audio_enable_menu          = settings->bools.audio_enable_menu;
+   const bool audio_enable_menu          = settings->bools.audio_enable_menu && !AUDIO_KLANG_THERE();
    const bool audio_enable_menu_ok       = audio_enable_menu && settings->bools.audio_enable_menu_ok;
    const bool audio_enable_menu_cancel   = audio_enable_menu && settings->bools.audio_enable_menu_cancel;
    const bool audio_enable_menu_notice   = audio_enable_menu && settings->bools.audio_enable_menu_notice;
@@ -8784,12 +8790,17 @@ void audio_driver_mixer_play_stream(unsigned i)
 
 void audio_driver_mixer_play_menu_sound_looped(unsigned i)
 {
+   if (AUDIO_KLANG_THERE())
+      return;
    audio_driver_st.mixer_streams[i].stop_cb = audio_mixer_menu_stop_cb;
    audio_driver_mixer_play_stream_internal(i, AUDIO_STREAM_STATE_PLAYING_LOOPED);
 }
 
 void audio_driver_mixer_play_menu_sound(unsigned i)
 {
+   /* the menu has given its own tone for the key already */
+   if (AUDIO_KLANG_THERE() && i != AUDIO_MIXER_SYSTEM_SLOT_ACHIEVEMENT_UNLOCK)
+      return;
    audio_driver_st.mixer_streams[i].stop_cb = audio_mixer_menu_stop_cb;
    audio_driver_mixer_stop_stream(i);
    audio_driver_mixer_play_stream_internal(i, AUDIO_STREAM_STATE_PLAYING);

@@ -17,6 +17,7 @@
 #include <string/stdstring.h>
 
 #include "menu_retrorama.h"
+#include "menu_klang.h"
 #include "menu_abend.h"
 #include "menu_wuerfel.h"
 #include "menu_cbs.h"
@@ -253,6 +254,7 @@ bool menu_retrorama_active(void) { return rr_p.page != RR_NONE || menu_abend_act
 void menu_retrorama_render(void)
 {
    char root[DIR_MAX_LENGTH];
+   klang_frame();
    if (rr_decided)
    {
       menu_abend_render();

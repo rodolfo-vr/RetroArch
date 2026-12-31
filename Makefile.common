@@ -999,6 +999,7 @@ ifeq ($(HAVE_MENU), 1)
       OBJ += menu/menu_system_style.o
       OBJ += menu/menu_retrorama.o \
              menu/menu_abend.o \
+             menu/menu_klang.o \
              menu/menu_wuerfel.o \
              menu/menu_game_info.o
    endif

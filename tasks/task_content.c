@@ -71,6 +71,7 @@
 #include "../menu/menu_system_style.h"
 #ifdef HAVE_CHEEVOS
 #include "../menu/menu_retrorama.h"
+#include "../menu/menu_klang.h"
 #include "../abend.h"
 #include "../retrorama.h"
 #endif
@@ -2537,6 +2538,11 @@ static bool content_load(content_ctx_info_t *info,
          return false;
       }
       runloop_state_get_ptr()->content_switching = true;
+#if defined(HAVE_MENU) && defined(HAVE_CHEEVOS)
+      if (     (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE)
+            && !path_is_empty(RARCH_PATH_CONTENT))
+         klang_start();
+#endif
 #if defined(HAVE_GFX_WIDGETS) && defined(HAVE_MENU)
       if (     menu_system_style_active()
             && !content_load_animation_showing
