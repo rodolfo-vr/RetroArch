@@ -153,12 +153,20 @@ static bool kl_out_run(bool on)
    if (!on)
    {
       if (kl_x.engine && kl_x.runs)
+      {
+         XAUDIO2_VOICE_STATE state;
+         IXAudio2SourceVoice_GetState(kl_x.music, &state, 0);
          IXAudio2_StopEngine(kl_x.engine);
+         RARCH_LOG("[Klang] Rests, %u s of music so far.\n", (unsigned)(state.SamplesPlayed / KLANG_RATE));
+      }
       kl_x.runs = false;
       return true;
    }
    if (!kl_out_open())
+   {
+      RARCH_WARN("[Klang] No way out for the sound of the menu.\n");
       return false;
+   }
    if (!kl_x.runs && FAILED(IXAudio2_StartEngine(kl_x.engine)))
    {
       kl_out_free();
@@ -302,6 +310,7 @@ static void kl_thread(void *data)
 
    for (i = 0; i < KLANG_TONES; i++)
       kl_load(&kl_tone[i], kl_files[i]);
+   RARCH_LOG("[Klang] Tones read in %u ms.\n", (unsigned)((cpu_features_get_time_usec() - last) / 1000));
 
    for (;;)
    {
@@ -355,8 +364,12 @@ static void kl_thread(void *data)
       if (music && !tried)
       {
          tried = true;
+         last  = now;
          kl_load(&kl_music, "bgm.ogg");
-         last  = now = cpu_features_get_time_usec();
+         now   = cpu_features_get_time_usec();
+         RARCH_LOG("[Klang] Music of %u s read in %u ms.\n",
+               kl_music.frames / KLANG_RATE, (unsigned)((now - last) / 1000));
+         last  = now;
       }
       want = music && kl_music.frames ? 1.0f : 0.0f;
 
