@@ -30,6 +30,10 @@
 
 #define KLANG_RATE       48000
 #define KLANG_VOICES     4
+#define KLANG_SETS       8                  /* folders retrorama/klang/1 and so on, a piece and its tones in each */
+#define KLANG_ROUNDS     2                  /* so often a piece is played before the next one */
+#define KLANG_TURN_US    2000000            /* it goes for the next one */
+#define KLANG_AHEAD_US   15000000           /* and so long before that the next one is read */
 #define KLANG_STEP_US    8000               /* of a fade */
 #define KLANG_IN_US      1500000            /* the music comes */
 #define KLANG_OUT_US     350000             /* and goes */
@@ -66,7 +70,18 @@ static retro_time_t kl_tick;
 
 /* The thread's own */
 static klang_sound_t kl_music;
-static klang_sound_t kl_tone[KLANG_TONES];
+static klang_sound_t kl_next;                          /* read already, comes after it */
+static klang_sound_t kl_tone[KLANG_SETS][KLANG_TONES]; /* all of them stay: one may still be heard */
+static bool kl_good[KLANG_SETS];                       /* there is music in this one */
+static struct
+{
+   rvorbis *v;
+   void *file;
+   klang_sound_t s;
+   unsigned at;
+   int set;
+   retro_time_t began;
+} kl_l;
 
 static const char * const kl_files[KLANG_TONES] = {
    "up.wav", "down.wav", "ok.wav", "cancel.wav", "notice.wav", "start.wav"
@@ -113,12 +128,9 @@ static bool kl_out_submit(IXAudio2SourceVoice *v, const klang_sound_t *s, bool l
    return SUCCEEDED(IXAudio2SourceVoice_SubmitSourceBuffer(v, &b, NULL));
 }
 
-static bool kl_out_open(void)
+static bool kl_out_voice(IXAudio2SourceVoice **v)
 {
-   int i;
    WAVEFORMATEX wf;
-   if (kl_x.engine)
-      return true;
    memset(&wf, 0, sizeof(wf));
    wf.wFormatTag      = WAVE_FORMAT_PCM;
    wf.nChannels       = 2;
@@ -126,6 +138,26 @@ static bool kl_out_open(void)
    wf.wBitsPerSample  = 16;
    wf.nBlockAlign     = 4;
    wf.nAvgBytesPerSec = KLANG_RATE * 4;
+   if (SUCCEEDED(IXAudio2_CreateSourceVoice(kl_x.engine, v, &wf,
+         XAUDIO2_VOICE_NOSRC, XAUDIO2_DEFAULT_FREQ_RATIO, NULL, NULL, NULL)))
+      return true;
+   *v = NULL;
+   return false;
+}
+
+/* The piece can be freed afterwards: only when its voice is gone nobody reads it any more */
+static void kl_out_music_free(void)
+{
+   if (kl_x.music)
+      IXAudio2SourceVoice_DestroyVoice(kl_x.music);
+   kl_x.music = NULL;
+}
+
+static bool kl_out_open(void)
+{
+   int i;
+   if (kl_x.engine)
+      return true;
    if (FAILED(XAudio2Create(&kl_x.engine, 0, XAUDIO2_DEFAULT_PROCESSOR)))
    {
       kl_x.engine = NULL;
@@ -135,12 +167,8 @@ static bool kl_out_open(void)
          2, KLANG_RATE, 0, NULL, NULL, AudioCategory_GameEffects)))
       goto error;
    for (i = 0; i < KLANG_VOICES; i++)
-      if (FAILED(IXAudio2_CreateSourceVoice(kl_x.engine, &kl_x.voice[i], &wf,
-            XAUDIO2_VOICE_NOSRC, XAUDIO2_DEFAULT_FREQ_RATIO, NULL, NULL, NULL)))
+      if (!kl_out_voice(&kl_x.voice[i]))
          goto error;
-   if (FAILED(IXAudio2_CreateSourceVoice(kl_x.engine, &kl_x.music, &wf,
-         XAUDIO2_VOICE_NOSRC, XAUDIO2_DEFAULT_FREQ_RATIO, NULL, NULL, NULL)))
-      goto error;
    kl_x.runs = true;
    return true;
 error:
@@ -154,10 +182,12 @@ static bool kl_out_run(bool on)
    {
       if (kl_x.engine && kl_x.runs)
       {
-         XAUDIO2_VOICE_STATE state;
-         IXAudio2SourceVoice_GetState(kl_x.music, &state, 0);
+         XAUDIO2_PERFORMANCE_DATA perf;
+         IXAudio2_GetPerformanceData(kl_x.engine, &perf);
          IXAudio2_StopEngine(kl_x.engine);
-         RARCH_LOG("[Klang] Rests, %u s of music so far.\n", (unsigned)(state.SamplesPlayed / KLANG_RATE));
+         RARCH_LOG("[Klang] Rests. %.2f %% of a core, %u dropouts.\n", perf.TotalCyclesSinceLastQuery
+               ? 100.0 * (double)perf.AudioCyclesSinceLastQuery / (double)perf.TotalCyclesSinceLastQuery : 0.0,
+               (unsigned)perf.GlitchesSinceEngineStarted);
       }
       kl_x.runs = false;
       return true;
@@ -194,20 +224,29 @@ static void kl_out_tones_volume(float gain)
       IXAudio2SourceVoice_SetVolume(kl_x.voice[i], gain, XAUDIO2_COMMIT_NOW);
 }
 
-/* fresh: the voice has not got the music yet */
-static void kl_out_music(bool on, bool fresh)
+static bool kl_out_music(void)
 {
-   if (on && fresh)
-      kl_out_submit(kl_x.music, &kl_music, true);
-   if (on)
-      IXAudio2SourceVoice_Start(kl_x.music, 0, XAUDIO2_COMMIT_NOW);
-   else
-      IXAudio2SourceVoice_Stop(kl_x.music, 0, XAUDIO2_COMMIT_NOW);
+   if (!kl_x.music && !kl_out_voice(&kl_x.music))
+      return false;
+   IXAudio2SourceVoice_SetVolume(kl_x.music, 0.0f, XAUDIO2_COMMIT_NOW);
+   return kl_out_submit(kl_x.music, &kl_music, true)
+         && SUCCEEDED(IXAudio2SourceVoice_Start(kl_x.music, 0, XAUDIO2_COMMIT_NOW));
+}
+
+/* How far it has really come, frames; it does not move when nothing is heard */
+static uint64_t kl_out_played(void)
+{
+   XAUDIO2_VOICE_STATE state;
+   if (!kl_x.music)
+      return 0;
+   IXAudio2SourceVoice_GetState(kl_x.music, &state, 0);
+   return state.SamplesPlayed;
 }
 
 static void kl_out_volume(float gain)
 {
-   IXAudio2SourceVoice_SetVolume(kl_x.music, gain, XAUDIO2_COMMIT_NOW);
+   if (kl_x.music)
+      IXAudio2SourceVoice_SetVolume(kl_x.music, gain, XAUDIO2_COMMIT_NOW);
 }
 #else
 /* Elsewhere it says what it would do */
@@ -216,7 +255,9 @@ static void kl_out_free(void) { KL_SAY("closed\n"); }
 static bool kl_out_run(bool on) { KL_SAY("engine %s\n", on ? "on" : "off"); return true; }
 static void kl_out_tone(const klang_sound_t *s, float gain) { KL_SAY("tone of %u, %.3f\n", s->frames, gain); }
 static void kl_out_tones_volume(float gain) { }
-static void kl_out_music(bool on, bool fresh) { KL_SAY("music %s%s, %u\n", on ? "on" : "off", on && fresh ? " from the start" : "", kl_music.frames); }
+static bool kl_out_music(void) { KL_SAY("music of %u\n", kl_music.frames); return true; }
+static void kl_out_music_free(void) { KL_SAY("music off\n"); }
+static uint64_t kl_out_played(void) { return 0; }
 static void kl_out_volume(float gain) { }
 #endif
 
@@ -236,176 +277,222 @@ static bool kl_wait(int64_t us)
    return cpu_features_get_time_usec() - since > us + INT64_C(2000000);
 }
 
-static bool kl_load(klang_sound_t *s, const char *file)
+static bool kl_path(char *s, size_t len, int set, const char *file)
+{
+   char name[32];
+   snprintf(name, sizeof(name), "%d/%s", set + 1, file);
+   return retrorama_path(s, len, "klang", name) && path_is_valid(s);
+}
+
+static bool kl_load_tone(klang_sound_t *s, int set, const char *file)
 {
    char path[PATH_MAX_LENGTH];
+   rwav_t wav;
    void *buf   = NULL;
    int64_t len = 0;
-   if (     !retrorama_path(path, sizeof(path), "klang", file) || !path_is_valid(path)
-         || !filestream_read_file(path, &buf, &len))
+   if (!kl_path(path, sizeof(path), set, file) || !filestream_read_file(path, &buf, &len))
       return false;
-   if (string_is_equal(path_get_extension(file), "wav"))
+   memset(&wav, 0, sizeof(wav));
+   if (rwav_load(&wav, buf, (size_t)len) == RWAV_ITERATE_DONE)
    {
-      rwav_t wav;
-      memset(&wav, 0, sizeof(wav));
-      if (rwav_load(&wav, buf, (size_t)len) == RWAV_ITERATE_DONE)
+      if (     wav.format == RWAV_FORMAT_PCM && wav.bitspersample == 16 && wav.numchannels == 2
+            && wav.samplerate == KLANG_RATE && wav.numsamples
+            && (s->pcm = (int16_t*)malloc(wav.numsamples * 2 * sizeof(int16_t))))
       {
-         if (     wav.bitspersample == 16 && wav.numchannels == 2
-               && wav.samplerate == KLANG_RATE && wav.numsamples
-               && (s->pcm = (int16_t*)malloc(wav.numsamples * 2 * sizeof(int16_t))))
-         {
-            memcpy(s->pcm, wav.samples, wav.numsamples * 2 * sizeof(int16_t));
-            s->frames = (unsigned)wav.numsamples;
-         }
-         rwav_free(&wav);
+         memcpy(s->pcm, wav.samples, wav.numsamples * 2 * sizeof(int16_t));
+         s->frames = (unsigned)wav.numsamples;
       }
-   }
-   else
-   {
-      int err;
-      rvorbis *v = rvorbis_open_memory((const unsigned char*)buf, (int)len, &err, NULL);
-      if (v)
-      {
-         unsigned frames = rvorbis_stream_length_in_samples(v), at = 0;
-         if (     rvorbis_get_info(v).sample_rate == KLANG_RATE
-               && frames && frames <= KLANG_RATE * 300
-               && (s->pcm = (int16_t*)malloc(frames * 2 * sizeof(int16_t))))
-         {
-            while (at < frames)
-            {
-               unsigned part = frames - at < 4096 ? frames - at : 4096;
-               int got       = rvorbis_get_samples_s16_interleaved(v, 2, s->pcm + at * 2, part * 2);
-               if (got <= 0)
-                  break;
-               at += got;
-            }
-            s->frames = at;
-         }
-         rvorbis_close(v);
-      }
+      rwav_free(&wav);
    }
    free(buf);
-   if (!s->frames)
-   {
-      free(s->pcm);
-      s->pcm = NULL;
-      RARCH_WARN("[Klang] %s cannot be used.\n", file);
-   }
    return s->frames != 0;
+}
+
+static void kl_sound_free(klang_sound_t *s)
+{
+   free(s->pcm);
+   memset(s, 0, sizeof(*s));
+}
+
+static void kl_load_stop(void)
+{
+   if (kl_l.v)
+      rvorbis_close(kl_l.v);
+   free(kl_l.file);
+   kl_sound_free(&kl_l.s);
+   memset(&kl_l, 0, sizeof(kl_l));
+}
+
+/* A piece by chance, not the one of the last time; that is remembered from one start to the next */
+static int kl_pick(int last)
+{
+   int i, n = 0;
+   uint64_t r = (uint64_t)cpu_features_get_time_usec() * UINT64_C(0x9E3779B97F4A7C15);
+   for (i = 0; i < KLANG_SETS; i++)
+      n += kl_good[i] && i != last;
+   if (!n)
+      return last >= 0 && kl_good[last] ? last : -1;
+   n = (int)((r >> 33) % (unsigned)n);
+   for (i = 0; i < KLANG_SETS; i++)
+      if (kl_good[i] && i != last && !n--)
+         break;
+   return i;
+}
+
+static void kl_load_start(int set)
+{
+   char path[PATH_MAX_LENGTH];
+   int64_t len = 0;
+   int err;
+   kl_l.set    = set;
+   kl_l.began  = cpu_features_get_time_usec();
+   if (     kl_path(path, sizeof(path), set, "bgm.ogg")
+         && filestream_read_file(path, &kl_l.file, &len)
+         && (kl_l.v = rvorbis_open_memory((const unsigned char*)kl_l.file, (int)len, &err, NULL)))
+   {
+      unsigned frames = rvorbis_stream_length_in_samples(kl_l.v);
+      if (     rvorbis_get_info(kl_l.v).sample_rate == KLANG_RATE
+            && frames && frames <= KLANG_RATE * 300
+            && (kl_l.s.pcm = (int16_t*)malloc(frames * 2 * sizeof(int16_t))))
+      {
+         kl_l.s.frames = frames;
+         return;
+      }
+   }
+   RARCH_WARN("[Klang] The music of %d cannot be used.\n", set + 1);
+   kl_good[set] = false;
+   kl_load_stop();
+}
+
+/* A bit of it, so that a tone never waits long. true: done, it is in kl_next */
+static bool kl_load_step(void)
+{
+   unsigned part = kl_l.s.frames - kl_l.at;
+   int got;
+   if (part > 8192)
+      part = 8192;
+   got = part ? rvorbis_get_samples_s16_interleaved(kl_l.v, 2, kl_l.s.pcm + kl_l.at * 2, part * 2) : 0;
+   if (got > 0)
+   {
+      kl_l.at += got;
+      if (kl_l.at < kl_l.s.frames)
+         return false;
+   }
+   kl_l.s.frames = kl_l.at;
+   if (!kl_l.at)
+   {
+      kl_good[kl_l.set] = false;
+      kl_load_stop();
+      return false;
+   }
+   RARCH_LOG("[Klang] Piece %d, %u s, read in %u ms.\n", kl_l.set + 1, kl_l.at / KLANG_RATE,
+         (unsigned)((cpu_features_get_time_usec() - kl_l.began) / 1000));
+   kl_next = kl_l.s;
+   memset(&kl_l.s, 0, sizeof(kl_l.s));
+   return true;
 }
 
 static void kl_thread(void *data)
 {
-   int i;
+   char last_path[PATH_MAX_LENGTH];
+   int i, k;
+   int set              = -1;    /* whose tones are heard, whose music was the last one */
+   int next_set         = -1;
    float level          = 0.0f;  /* of the music, 0 to 1 */
-   float set            = -1.0f; /* what its voice has been told */
-   float gain_was       = -1.0f;
-   bool plays           = false; /* the voice of the music runs */
-   bool fresh           = true;  /* and has not got it yet */
+   float told           = -1.0f; /* what its voice has been told */
+   bool plays           = false;
+   bool turn            = false; /* it goes because the next one comes */
    bool runs            = false;
-   bool tried           = false; /* to load the music */
    retro_time_t last    = cpu_features_get_time_usec();
    retro_time_t quiet   = last;  /* since then there is nothing to be heard */
    retro_time_t refused = 0;
+   int64_t played       = 0;     /* us of this piece */
 
-   for (i = 0; i < KLANG_TONES; i++)
-      kl_load(&kl_tone[i], kl_files[i]);
+   for (k = 0; k < KLANG_SETS; k++)
+   {
+      char path[PATH_MAX_LENGTH];
+      kl_good[k] = kl_path(path, sizeof(path), k, "bgm.ogg");
+      for (i = 0; i < KLANG_TONES; i++)
+         kl_load_tone(&kl_tone[k][i], k, kl_files[i]);
+   }
+   if (retrorama_path(last_path, sizeof(last_path), "klang", "zuletzt.txt"))
+   {
+      char *was = path_is_valid(last_path) ? retrorama_read(last_path) : NULL;
+      if (was && *was >= '1' && *was < '1' + KLANG_SETS)
+         set = *was - '1';
+      free(was);
+   }
+   else
+      last_path[0] = '\0';
+   if ((next_set = kl_pick(set)) >= 0)
+      set = next_set; /* the first tones belong to the piece that comes */
    RARCH_LOG("[Klang] Tones read in %u ms.\n", (unsigned)((cpu_features_get_time_usec() - last) / 1000));
 
    for (;;)
    {
-      retro_time_t now, fade;
+      retro_time_t now, fade, passed;
+      int64_t whole;
       unsigned tones;
       float gain, want;
       bool music, slept = false;
 
       slock_lock(kl.lock);
-      now = cpu_features_get_time_usec();
-      for (;;)
+      now   = cpu_features_get_time_usec();
+      music = kl.music && now - kl.beat < KLANG_BEAT_US;
+      want  = music && kl_music.frames && !turn ? 1.0f : 0.0f;
+      if (!kl.quit && !kl.tones && !kl_l.v)
       {
-         music = kl.music && now - kl.beat < KLANG_BEAT_US;
-         want  = music && (kl_music.frames || !tried) ? 1.0f : 0.0f;
-         if (kl.quit || kl.tones)
-            break;
-         if (level != want || (plays && gain_was != kl.gain))
-         {
-            /* one step of the fade */
-            if (now - last < KLANG_STEP_US)
-               slept = kl_wait(KLANG_STEP_US - (now - last));
-            now = cpu_features_get_time_usec();
-            break;
-         }
-         if (plays)
-            slept = kl_wait(250000);
+         int64_t us;
+         if (level != want)
+            us = refused ? 500000 : now - last < KLANG_STEP_US ? KLANG_STEP_US - (now - last) : 0;
+         else if (plays)
+            us = level * level * kl.gain != told ? 0 : 250000;
+         else if (music && (kl_next.frames || next_set >= 0))
+            us = refused ? 500000 : 0;
          else if (runs)
-         {
-            if (now - quiet >= KLANG_REST_US)
-               break;
-            slept = kl_wait(KLANG_REST_US - (now - quiet));
-         }
+            us = now - quiet < KLANG_REST_US ? KLANG_REST_US - (now - quiet) : 0;
          else
-            kl_wait(-1);
-         last = now = cpu_features_get_time_usec();
-         if (slept)
-            break;
+            us = -1;
+         if (us)
+            slept = kl_wait(us);
       }
       if (kl.quit)
       {
          slock_unlock(kl.lock);
          break;
       }
+      now      = cpu_features_get_time_usec();
       tones    = kl.tones;
       kl.tones = 0;
       gain     = kl.gain;
-      fade     = kl.fade;
+      fade     = turn ? KLANG_TURN_US : kl.fade;
       music    = kl.music && now - kl.beat < KLANG_BEAT_US;
       slock_unlock(kl.lock);
-
-      if (music && !tried)
-      {
-         tried = true;
-         last  = now;
-         kl_load(&kl_music, "bgm.ogg");
-         now   = cpu_features_get_time_usec();
-         RARCH_LOG("[Klang] Music of %u s read in %u ms.\n",
-               kl_music.frames / KLANG_RATE, (unsigned)((now - last) / 1000));
-         last  = now;
-      }
-      want = music && kl_music.frames ? 1.0f : 0.0f;
+      passed   = now - last;
+      last     = now;
 
       /* What was open before a sleep may be no more */
       if (runs && slept)
       {
          kl_out_free();
-         runs  = plays = false;
-         fresh = true;
+         runs  = plays = turn = false;
          level = 0.0f;
-         last  = now;
       }
 
-      if (!runs && (tones || want > 0.0f))
+      if (!runs && (tones || (music && (kl_music.frames || kl_next.frames))))
       {
-         if (now - refused < INT64_C(5000000) && refused)
+         if (refused && now - refused < INT64_C(5000000))
+            tones = 0; /* no way out just now, asked again later */
+         else if ((runs = kl_out_run(true)))
          {
-            /* No way out just now, asked again later */
-            slock_lock(kl.lock);
-            if (!kl.quit)
-               scond_wait_timeout(kl.cond, kl.lock, 500000);
-            slock_unlock(kl.lock);
-            last = cpu_features_get_time_usec();
-            continue;
+            refused = 0;
+            quiet   = now;
          }
-         if (!(runs = kl_out_run(true)))
-         {
+         else
             refused = now;
-            fresh   = true;
-            continue;
-         }
-         refused = 0;
-         quiet   = last = now = cpu_features_get_time_usec();
       }
 
-      if (tones && runs)
+      if (tones && runs && set >= 0)
       {
          if (tones & (1 << KLANG_START)) /* the key that started it is part of it */
          {
@@ -413,45 +500,98 @@ static void kl_thread(void *data)
             tones = 1 << KLANG_START;
          }
          for (i = 0; i < KLANG_TONES; i++)
-            if ((tones & (1 << i)) && kl_tone[i].frames)
-               kl_out_tone(&kl_tone[i], gain);
+            if ((tones & (1 << i)) && kl_tone[set][i].frames)
+               kl_out_tone(&kl_tone[set][i], gain);
          quiet = now;
       }
 
-      if (runs && level != want)
+      /* The next piece is read when the menu wants music and has none, or this one comes to its end */
+      whole = kl_music.frames * INT64_C(1000000) / KLANG_RATE * KLANG_ROUNDS;
+      if (plays)
+         played += passed;
+      if (kl_l.v)
       {
-         float step = (float)(now - last) / (float)(fade > 0 ? fade : KLANG_OUT_US);
+         if (!music)
+            kl_load_stop();
+         else if (kl_load_step())
+         {
+            next_set = kl_l.set;
+            kl_load_stop();
+         }
+      }
+      else if (music && !kl_next.frames && !turn
+            && (!kl_music.frames || (plays && played > whole - KLANG_AHEAD_US)))
+      {
+         if (kl_music.frames || next_set < 0)
+            next_set = kl_pick(set);
+         if (next_set >= 0 && next_set != (kl_music.frames ? set : -1))
+         {
+            kl_load_start(next_set);
+            if (!kl_l.v)
+               next_set = kl_pick(set);
+         }
+         else if (kl_music.frames) /* there is only this one */
+            played = 0;
+      }
+      if (kl_next.frames && plays && played > whole - KLANG_TURN_US)
+         turn = true;
+
+      want = music && kl_music.frames && !turn && runs ? 1.0f : 0.0f;
+      if (level != want)
+      {
+         float step = (float)passed / (float)(fade > 0 ? fade : KLANG_OUT_US);
          if (step > 0.1f)
             step = 0.1f;
          if (want > level)
             level = level + step > want ? want : level + step;
          else
             level = level - step < want ? want : level - step;
-         if (level > 0.0f && !plays)
-         {
-            kl_out_volume(0.0f);
-            kl_out_music(true, fresh);
-            plays = true;
-            fresh = false;
-         }
-         else if (level <= 0.0f && plays)
-         {
-            kl_out_volume(0.0f);
-            kl_out_music(false, false); /* goes on from here the next time */
-            plays = false;
-            quiet = now;
-            set   = -1.0f;
-         }
       }
-      if (plays && level * level * gain != set)
+      if (level > 0.0f && !plays && kl_music.frames)
       {
-         set = level * level * gain;
-         kl_out_volume(set);
+         if (!(plays = kl_out_music()))
+         {
+            kl_out_free();
+            runs    = false;
+            level   = 0.0f;
+            refused = now;
+         }
+         told   = -1.0f;
+         played = 0;
       }
-      gain_was = gain;
-      last     = now;
+      if (plays && level * level * gain != told)
+      {
+         told = level * level * gain;
+         kl_out_volume(told);
+      }
+      /* Gone: for the next one, or for a game. After a game there is another one. */
+      if (kl_music.frames && level <= 0.0f && (turn || (!music && !kl_l.v)))
+      {
+         if (plays)
+            RARCH_LOG("[Klang] Piece %d was on for %u s, %u s heard.\n", set + 1,
+                  (unsigned)(played / 1000000), (unsigned)(kl_out_played() / KLANG_RATE));
+         kl_out_music_free();
+         kl_sound_free(&kl_music);
+         plays = turn = false;
+         quiet = now;
+         if (!kl_next.frames)
+            next_set = kl_pick(set);
+      }
+      if (!music && kl_next.frames && !kl_music.frames)
+         kl_sound_free(&kl_next);
+      if (kl_next.frames && !kl_music.frames)
+      {
+         char line[4];
+         kl_music = kl_next;
+         memset(&kl_next, 0, sizeof(kl_next));
+         set      = next_set;
+         next_set = -1;
+         snprintf(line, sizeof(line), "%d", set + 1);
+         if (*last_path)
+            retrorama_write(last_path, line);
+      }
 
-      if (runs && !plays && level == want && now - quiet >= KLANG_REST_US)
+      if (runs && !plays && (!music || !kl_l.v) && now - quiet >= KLANG_REST_US)
       {
          kl_out_run(false);
          runs = false;
@@ -459,11 +599,12 @@ static void kl_thread(void *data)
    }
 
    kl_out_free();
-   for (i = 0; i < KLANG_TONES; i++)
-      free(kl_tone[i].pcm);
-   free(kl_music.pcm);
-   memset(kl_tone, 0, sizeof(kl_tone));
-   memset(&kl_music, 0, sizeof(kl_music));
+   kl_load_stop();
+   for (k = 0; k < KLANG_SETS; k++)
+      for (i = 0; i < KLANG_TONES; i++)
+         kl_sound_free(&kl_tone[k][i]);
+   kl_sound_free(&kl_music);
+   kl_sound_free(&kl_next);
 }
 
 /* ---- for the main thread ---- */
@@ -473,7 +614,7 @@ bool klang_there(void)
    if (!kl_there)
    {
       char path[PATH_MAX_LENGTH];
-      if (retrorama_path(path, sizeof(path), "klang", "ok.wav") && path_is_valid(path))
+      if (retrorama_path(path, sizeof(path), "klang", "1/ok.wav") && path_is_valid(path))
          kl_there = 1;
    }
    return kl_there > 0;

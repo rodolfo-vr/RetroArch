@@ -12,8 +12,9 @@
 
 RETRO_BEGIN_DECLS
 
-/* Music and tones of the menu, from retrorama/klang (bgm.ogg, and up, down, ok, cancel, notice,
- * start as .wav). They have a way out of their own: nothing goes through the audio driver a game
+/* Music and tones of the menu, from retrorama/klang/1, 2 and so on: a piece (bgm.ogg) and the tones
+ * that go with it (up, down, ok, cancel, notice, start as .wav). Which one is on is chance, never the
+ * same twice running; the next comes after two rounds and after each game. They have a way out of their own: nothing goes through the audio driver a game
  * plays with, its restarts are not heard, and over a game the whole of it stands still. Loading,
  * decoding and fading is done by a thread of its own. Everything here is for the main thread, and
  * returns at once.
