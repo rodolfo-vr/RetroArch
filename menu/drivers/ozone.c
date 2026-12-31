@@ -48,6 +48,7 @@
 #include <playlists/label_sanitization.h>
 #ifdef HAVE_CHEEVOS
 #include "../menu_retrorama.h"
+#include "../../retrorama.h"
 #endif
 
 #include "../../msg_hash_lbl_str.h"
@@ -637,6 +638,11 @@ struct ozone_handle
    float kino_rest_in;    /* 0 to 1, how far it has come up */
    size_t kino_back;      /* row a challenge was started from */
    uint8_t kino_back_state; /* 3: started, 2: it runs, 0: nothing to come back to */
+#ifdef HAVE_CHEEVOS
+   retrorama_place_t kino_place;  /* the app has started itself anew: where the game was started from */
+   uint8_t kino_place_state;      /* 2: the game runs, 1: its list is on the way, 0: nothing */
+   retro_time_t kino_place_until;
+#endif
    retro_time_t kino_tile_since; /* the opening whose first tile has been chosen */
    uint8_t kino_tile_num; /* the menu over a game as tiles, 0: as a list */
    uint8_t kino_tile[KINO_TILES];      /* entry of each tile */
@@ -11350,6 +11356,110 @@ static void ozone_kino_back(ozone_handle_t *ozone)
    }
 }
 
+#ifdef HAVE_CHEEVOS
+/* The app starts itself anew before a game if the core of the last one has left something behind
+ * (Dreamcast). The menu of that start has never seen the list, so the row travels in a file. */
+static void ozone_kino_place(ozone_handle_t *ozone)
+{
+   size_t i;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_t *list          = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   playlist_t *playlist       = playlist_get_cached();
+   const char *conf           = playlist ? playlist_get_conf_path(playlist) : NULL;
+   const char *name           = conf ? path_basename(conf) : NULL;
+   bool running               = (ozone->flags & OZONE_FLAG_LIBRETRO_RUNNING) != 0;
+   bool rows                  = (ozone->flags & OZONE_FLAG_IS_PLAYLIST) && list && name
+         && menu_st->selection_ptr < list->size
+         && list->list[menu_st->selection_ptr].type == FILE_TYPE_RPL_ENTRY;
+
+   if (!ozone_is_kino(ozone) || runloop_state_get_ptr()->content_switching)
+      return;
+
+   if (ozone->kino_place_state == 2)
+   {
+      if (     running || ozone->depth != 1
+            || (menu_st->flags & (MENU_ST_FLAG_PENDING_CLOSE_CONTENT
+                  | MENU_ST_FLAG_PENDING_ENV_SHUTDOWN_FLUSH)))
+         return;
+      ozone->kino_place_state = 0;
+      for (i = 0; i <= ozone->system_tab_end + ozone->horizontal_list.size; i++)
+      {
+         const char *file = NULL;
+         if (i > ozone->system_tab_end)
+            file = ozone->horizontal_list.list[i - ozone->system_tab_end - 1].path;
+         else if (ozone->tabs[i] == OZONE_SYSTEM_TAB_HISTORY && g_defaults.content_history)
+            file = playlist_get_conf_path(g_defaults.content_history);
+         else if (ozone->tabs[i] == OZONE_SYSTEM_TAB_FAVORITES && g_defaults.content_favorites)
+            file = playlist_get_conf_path(g_defaults.content_favorites);
+         if (file && string_is_equal(path_basename(file), ozone->kino_place.list))
+         {
+            ozone->kino_place_state = 1;
+            ozone->kino_place_until = menu_driver_get_current_time() + 5000000;
+            if (i != ozone->categories_selection_ptr)
+               ozone_sidebar_goto(ozone, i);
+            return;
+         }
+      }
+      return;
+   }
+
+   if (ozone->kino_place_state == 1)
+   {
+      size_t row                         = ozone->kino_place.row;
+      const struct playlist_entry *entry = NULL;
+      if (!rows || !string_is_equal(name, ozone->kino_place.list))
+      {
+         if (menu_driver_get_current_time() > ozone->kino_place_until)
+            ozone->kino_place_state = 0;
+         return;
+      }
+      ozone->kino_place_state = 0;
+      if (row < playlist_size(playlist))
+         playlist_get_index(playlist, row, &entry);
+      /* the list has changed: a game just played is the first of the last ones */
+      if (!entry || !entry->path || !string_is_equal(entry->path, ozone->kino_place.game))
+         for (i = 0; i < playlist_size(playlist); i++)
+         {
+            playlist_get_index(playlist, i, &entry);
+            if (entry && entry->path && string_is_equal(entry->path, ozone->kino_place.game))
+            {
+               row = i;
+               break;
+            }
+         }
+      for (i = 0; i < list->size; i++)
+         if (list->list[i].type == FILE_TYPE_RPL_ENTRY && list->list[i].entry_idx == row)
+         {
+            if (menu_st->selection_ptr != i)
+            {
+               menu_st->selection_ptr = i;
+               ozone_selection_changed(ozone, false);
+            }
+            break;
+         }
+      ozone_sidebar_update_collapse(ozone,
+            config_get_ptr()->bools.ozone_collapse_sidebar, true);
+      return;
+   }
+
+   if (rows)
+   {
+      const struct playlist_entry *entry = NULL;
+      size_t row                         = list->list[menu_st->selection_ptr].entry_idx;
+      if (row < playlist_size(playlist))
+         playlist_get_index(playlist, row, &entry);
+      retrorama_place_set(name, row, entry ? entry->path : NULL);
+   }
+   else if (!running)
+   {
+      const char *label = NULL;
+      menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
+      if (!label || !string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR))
+         retrorama_place_set(NULL, 0, NULL);
+   }
+}
+#endif
+
 static void ozone_game_info_render(ozone_handle_t *ozone)
 {
    const struct playlist_entry *entry = NULL;
@@ -11413,6 +11523,14 @@ static void ozone_kino_start(ozone_handle_t *ozone)
    if (ozone->kino_started || !ozone_is_kino(ozone))
       return;
    ozone->kino_started = true;
+#ifdef HAVE_CHEEVOS
+   if (     retrorama_place_load(&ozone->kino_place)
+         && (retroarch_get_flags() & RARCH_FLAGS_LAUNCHED_FROM_CLI))
+   {
+      ozone->kino_place_state = 2;
+      return;
+   }
+#endif
    if (     ozone->depth != 1 || ozone->categories_selection_ptr != 0
          || (ozone->flags & OZONE_FLAG_LIBRETRO_RUNNING)
          || !g_defaults.content_history
@@ -12470,6 +12588,9 @@ static void ozone_render(void *data,
    ozone->cursor_fade_started = false;
    GFX_ANIMATION_CLEAR_ACTIVE(p_anim);
    ozone_kino_start(ozone);
+#ifdef HAVE_CHEEVOS
+   ozone_kino_place(ozone);
+#endif
    ozone_kino_back(ozone);
    menu_rest_render(ozone_is_kino(ozone)
          && (ozone->flags & OZONE_FLAG_LIBRETRO_RUNNING)

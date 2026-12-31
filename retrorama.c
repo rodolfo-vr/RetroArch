@@ -229,6 +229,57 @@ void retrorama_challenge_restart(void)
       rr_restart_at = cpu_features_get_time_usec();
 }
 
+static retrorama_place_t rr_place;
+
+void retrorama_place_set(const char *list, size_t row, const char *game)
+{
+   if (!list || !*list || !game)
+   {
+      rr_place.list[0] = '\0';
+      return;
+   }
+   strlcpy(rr_place.list, list, sizeof(rr_place.list));
+   strlcpy(rr_place.game, game, sizeof(rr_place.game));
+   rr_place.row = row;
+}
+
+void retrorama_place_save(void)
+{
+   char path[PATH_MAX_LENGTH], line[PATH_MAX_LENGTH + 300];
+   if (!rr_path(path, sizeof(path), "platz.tsv", NULL))
+      return;
+   if (*rr_place.list && !abend_on())
+   {
+      snprintf(line, sizeof(line), "%s\t%u\t%s\n", rr_place.list, (unsigned)rr_place.row, rr_place.game);
+      rr_write(path, line, strlen(line));
+   }
+   else if (path_is_valid(path))
+      filestream_delete(path);
+}
+
+/* Good for one start only, whatever becomes of it */
+bool retrorama_place_load(retrorama_place_t *place)
+{
+   char path[PATH_MAX_LENGTH];
+   char *buf, *row, *game;
+   bool ok = false;
+   if (!rr_path(path, sizeof(path), "platz.tsv", NULL) || !(buf = rr_read(path, NULL)))
+      return false;
+   filestream_delete(path);
+   if ((row = strchr(buf, '\t')) && (game = strchr(row + 1, '\t')))
+   {
+      *row++  = '\0';
+      *game++ = '\0';
+      rr_first_line(game);
+      strlcpy(place->list, buf, sizeof(place->list));
+      strlcpy(place->game, game, sizeof(place->game));
+      place->row = (size_t)strtoul(row, NULL, 10);
+      ok         = *place->list != '\0';
+   }
+   free(buf);
+   return ok;
+}
+
 bool retrorama_help_order(const char *game, unsigned level, unsigned options)
 {
    char path[PATH_MAX_LENGTH], line[96];

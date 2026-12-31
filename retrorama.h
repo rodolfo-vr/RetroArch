@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <boolean.h>
+#include <retro_miscellaneous.h>
 
 #include "deps/rcheevos/include/rc_client.h"
 
@@ -30,6 +31,18 @@ const char *retrorama_challenge(void);
 /* Starts the challenge with the next game that is loaded. */
 bool retrorama_challenge_order(const char *id);
 void retrorama_challenge_restart(void);
+
+/* The row of the list a game is started from. Between some cores the app starts itself anew, and then its
+ * menu has no list to come back to: _save writes the row down for that start, _load reads it there. */
+typedef struct
+{
+   char list[256];               /* file name of the list, "" for none */
+   char game[PATH_MAX_LENGTH];
+   size_t row;
+} retrorama_place_t;
+void retrorama_place_set(const char *list, size_t row, const char *game);
+void retrorama_place_save(void);
+bool retrorama_place_load(retrorama_place_t *place);
 
 /* The attempt has ended: start over in a moment. */
 void retrorama_challenge_over(bool reached);

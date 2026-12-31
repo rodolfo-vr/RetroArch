@@ -1476,6 +1476,7 @@ static dylib_t load_dynamic_core(const char *path, char *s,
       RARCH_LOG("[Core] A core left state behind; restarting the app for: %s\n", args);
 #ifdef HAVE_CHEEVOS
       retrorama_challenge_restart();
+      retrorama_place_save();
 #endif
       if (uwp_request_restart(args))
          return NULL;
