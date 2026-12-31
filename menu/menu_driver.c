@@ -1277,6 +1277,11 @@ size_t menu_entries_get_title(char *s, size_t len)
                && !path_is_empty(RARCH_PATH_CONTENT))
          {
             char content_label[NAME_MAX_LENGTH];
+            const char *list_name = runloop_state_get_ptr()->name.label;
+
+            /* what the list calls it, "simpsons" is only its file */
+            if (*list_name)
+               return strlcpy(s, list_name, len);
 
             strlcpy(content_label, path_get(RARCH_PATH_CONTENT), sizeof(content_label));
             path_remove_extension(content_label);
