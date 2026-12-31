@@ -3609,14 +3609,13 @@ static int ozone_kino_game(const ozone_handle_t *ozone, size_t idx)
 }
 
 /* The system of a game as the value of its row */
-static void ozone_kino_system(const ozone_handle_t *ozone, const file_list_t *list,
-      size_t i, menu_entry_t *e)
+static void ozone_kino_system(const ozone_handle_t *ozone, menu_entry_t *e)
 {
    int k;
    if (     !ozone->kino_mixed || *e->value
-         || list->list[i].type != FILE_TYPE_RPL_ENTRY)
+         || e->type != FILE_TYPE_RPL_ENTRY)
       return;
-   if ((k = ozone_kino_game(ozone, list->list[i].entry_idx)) >= 0)
+   if ((k = ozone_kino_game(ozone, e->entry_idx)) >= 0)
       strlcpy(e->value, ozone->kino_game_name[k], sizeof(e->value));
 }
 
@@ -3649,15 +3648,15 @@ static bool ozone_kino_is_mixed(ozone_handle_t *ozone, playlist_t *playlist)
    return num > 1;
 }
 
-/* The tags of a row: how many can play it, how many mods there are */
-static int ozone_kino_tags(const ozone_handle_t *ozone, const file_list_t *list, size_t i,
-      char b[2][24])
+/* The tags of a row: how many can play it, how many mods there are. From the copy of the
+ * row: the drawing thread must not look into the list, which the main thread may be filling */
+static int ozone_kino_tags(const ozone_handle_t *ozone, const menu_entry_t *e, char b[2][24])
 {
    int n;
-   size_t idx = list->list[i].entry_idx;
+   size_t idx = e->entry_idx;
    b[0][0] = b[1][0] = '\0';
    if (     !(ozone->flags & OZONE_FLAG_IS_PLAYLIST)
-         || list->list[i].type != FILE_TYPE_RPL_ENTRY || idx >= KINO_ROWS)
+         || e->type != FILE_TYPE_RPL_ENTRY || idx >= KINO_ROWS)
       return 0;
 #ifdef HAVE_CHEEVOS
    n = ozone->kino_players[idx];
@@ -3678,12 +3677,12 @@ static int ozone_kino_tag_width(const ozone_handle_t *ozone, const char *b, floa
 
 /* What the tags and @value take from the name of the game */
 static int ozone_kino_tags_room(const ozone_handle_t *ozone, unsigned video_dims,
-      const file_list_t *list, size_t i, const char *value)
+      const menu_entry_t *e, const char *value)
 {
    char b[2][24];
    float s = (float)VIDEO_SCALE_H(video_dims) / 1080.0f;
    int k, w = 0;
-   if (!ozone_kino_tags(ozone, list, i, b))
+   if (!ozone_kino_tags(ozone, e, b))
       return 0;
    for (k = 0; k < 2; k++)
       if (*b[k])
@@ -3698,7 +3697,7 @@ static int ozone_kino_tags_room(const ozone_handle_t *ozone, unsigned video_dims
 
 /* The tags at the end of a row, left of @value */
 static void ozone_kino_draw_tags(ozone_handle_t *ozone, gfx_display_t *p_disp,
-      void *userdata, unsigned video_dims, const file_list_t *list, size_t i,
+      void *userdata, unsigned video_dims, const menu_entry_t *e,
       const char *value, float right, float y, float alpha)
 {
    static const float back[3][3] = {
@@ -3711,7 +3710,7 @@ static void ozone_kino_draw_tags(ozone_handle_t *ozone, gfx_display_t *p_disp,
    font_data_impl_t *f = &ozone->fonts.entries_sublabel;
    float s             = (float)VIDEO_SCALE_H(video_dims) / 1080.0f;
 
-   if (!ozone_kino_tags(ozone, list, i, b))
+   if (!ozone_kino_tags(ozone, e, b))
       return;
    if (*value)
       right -= font_driver_get_message_width(ozone->fonts.entries_label.font,
@@ -5265,7 +5264,7 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
                       | MENU_ENTRY_FLAG_VALUE_ENABLED
                       | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
       menu_entry_get(&e->entry, 0, i, (void*)src, true);
-      ozone_kino_system(ozone, src, i, &e->entry);
+      ozone_kino_system(ozone, &e->entry);
    }
 
    ozone->entries_old_size = j;
@@ -6813,7 +6812,7 @@ border_iterate:
                       | MENU_ENTRY_FLAG_VALUE_ENABLED
                       | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
          menu_entry_get(entry, 0, (unsigned)i, selection_buf, true);
-         ozone_kino_system(ozone, selection_buf, i, entry);
+         ozone_kino_system(ozone, entry);
          e = entry;
       }
 
@@ -6830,9 +6829,9 @@ border_iterate:
 
       /* Tags at the end of the row: a long name ends before them */
       tags_room = 0;
-      if (ozone_is_kino(ozone))
+      if (!old_list && ozone_is_kino(ozone))
       {
-         int room = ozone_kino_tags_room(ozone, video_dims, selection_buf, i, entry_value);
+         int room = ozone_kino_tags_room(ozone, video_dims, e, entry_value);
          int most = (int)entry_width - ozone->dimensions.entry_icon_padding * 6;
          if (     room > 0 && room < most
                && font_driver_get_message_width(ozone->fonts.entries_label.font, entry_rich_label,
@@ -7234,7 +7233,7 @@ border_iterate:
 
       if (!old_list && ozone_is_kino(ozone))
          ozone_kino_draw_tags(ozone, p_disp, userdata, video_dims,
-               selection_buf, i, entry_value_ticker,
+               e, entry_value_ticker,
                (float)ozone->dimensions_sidebar_width + entry_padding + x_offset
                      + entry_width - ozone->dimensions.entry_icon_padding,
                (float)y + scroll_y, alpha);
