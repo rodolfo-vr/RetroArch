@@ -230,27 +230,36 @@ void retrorama_challenge_restart(void)
 }
 
 static retrorama_place_t rr_place;
+/* what the start before this one has left */
+static retrorama_place_t rr_left;
+static char rr_left_content[PATH_MAX_LENGTH];
+static char rr_left_label[256];
+static bool rr_left_read;
 
-void retrorama_place_set(const char *list, size_t row, const char *game)
+void retrorama_place_set(const char *list, size_t row, const char *game, const char *db)
 {
    if (!list || !*list || !game)
    {
-      rr_place.list[0] = '\0';
+      rr_place.list[0] = rr_place.game[0] = rr_place.db[0] = '\0';
       return;
    }
    strlcpy(rr_place.list, list, sizeof(rr_place.list));
    strlcpy(rr_place.game, game, sizeof(rr_place.game));
+   strlcpy(rr_place.db, db ? db : "", sizeof(rr_place.db));
    rr_place.row = row;
 }
 
-void retrorama_place_save(void)
+void retrorama_place_save(const char *content, const char *label)
 {
-   char path[PATH_MAX_LENGTH], line[PATH_MAX_LENGTH + 300];
+   char path[PATH_MAX_LENGTH], line[PATH_MAX_LENGTH * 2 + 1024];
    if (!rr_path(path, sizeof(path), "platz.tsv", NULL))
       return;
-   if (*rr_place.list && !abend_on())
+   if (content && *content && !abend_on())
    {
-      snprintf(line, sizeof(line), "%s\t%u\t%s\n", rr_place.list, (unsigned)rr_place.row, rr_place.game);
+      /* a mod is started from the row of its original: the system of the row is not said to be its own */
+      bool own = string_is_equal(content, rr_place.game);
+      snprintf(line, sizeof(line), "%s\t%u\t%s\t%s\t%s\t%s\n", rr_place.list, (unsigned)rr_place.row,
+            rr_place.game, own ? rr_place.db : "", label ? label : "", content);
       rr_write(path, line, strlen(line));
    }
    else if (path_is_valid(path))
@@ -258,26 +267,52 @@ void retrorama_place_save(void)
 }
 
 /* Good for one start only, whatever becomes of it */
-bool retrorama_place_load(retrorama_place_t *place)
+static void rr_left_take(void)
 {
    char path[PATH_MAX_LENGTH];
-   char *buf, *row, *game;
-   bool ok = false;
-   if (!rr_path(path, sizeof(path), "platz.tsv", NULL) || !(buf = rr_read(path, NULL)))
-      return false;
+   char *f[6], *buf;
+   size_t i;
+   if (rr_left_read || !rr_path(path, sizeof(path), "platz.tsv", NULL))
+      return;
+   rr_left_read = true;
+   if (!(buf = rr_read(path, NULL)))
+      return;
    filestream_delete(path);
-   if ((row = strchr(buf, '\t')) && (game = strchr(row + 1, '\t')))
+   buf[strcspn(buf, "\r\n")] = '\0';
+   for (f[0] = buf, i = 1; i < ARRAY_SIZE(f) && (f[i] = strchr(f[i - 1], '\t')); i++)
+      *f[i]++ = '\0';
+   if (i == ARRAY_SIZE(f))
    {
-      *row++  = '\0';
-      *game++ = '\0';
-      rr_first_line(game);
-      strlcpy(place->list, buf, sizeof(place->list));
-      strlcpy(place->game, game, sizeof(place->game));
-      place->row = (size_t)strtoul(row, NULL, 10);
-      ok         = *place->list != '\0';
+      strlcpy(rr_left.list, f[0], sizeof(rr_left.list));
+      strlcpy(rr_left.game, f[2], sizeof(rr_left.game));
+      strlcpy(rr_left.db,   f[3], sizeof(rr_left.db));
+      strlcpy(rr_left_label,   f[4], sizeof(rr_left_label));
+      strlcpy(rr_left_content, f[5], sizeof(rr_left_content));
+      rr_left.row = (size_t)strtoul(f[1], NULL, 10);
    }
    free(buf);
-   return ok;
+}
+
+bool retrorama_place_load(retrorama_place_t *place)
+{
+   rr_left_take();
+   if (!*rr_left.list)
+      return false;
+   *place          = rr_left;
+   rr_left.list[0] = '\0';
+   return true;
+}
+
+bool retrorama_place_name(const char *content, const char **label, const char **db)
+{
+   rr_left_take();
+   if (!*rr_left_content || !content || !string_is_equal(content, rr_left_content))
+      return false;
+   if (*rr_left_label)
+      *label = rr_left_label;
+   if (*rr_left.db)
+      *db    = rr_left.db;
+   return true;
 }
 
 bool retrorama_help_order(const char *game, unsigned level, unsigned options)

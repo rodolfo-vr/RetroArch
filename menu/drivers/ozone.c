@@ -11448,14 +11448,14 @@ static void ozone_kino_place(ozone_handle_t *ozone)
       size_t row                         = list->list[menu_st->selection_ptr].entry_idx;
       if (row < playlist_size(playlist))
          playlist_get_index(playlist, row, &entry);
-      retrorama_place_set(name, row, entry ? entry->path : NULL);
+      retrorama_place_set(name, row, entry ? entry->path : NULL, entry ? entry->db_name : NULL);
    }
    else if (!running)
    {
       const char *label = NULL;
       menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
       if (!label || !string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR))
-         retrorama_place_set(NULL, 0, NULL);
+         retrorama_place_set(NULL, 0, NULL, NULL);
    }
 }
 #endif

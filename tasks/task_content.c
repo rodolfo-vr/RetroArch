@@ -72,6 +72,7 @@
 #ifdef HAVE_CHEEVOS
 #include "../menu/menu_retrorama.h"
 #include "../abend.h"
+#include "../retrorama.h"
 #endif
 #endif
 
@@ -2725,6 +2726,11 @@ static void task_push_to_history_list(
 
          if (*runloop_st->name.label)
             label = runloop_st->name.label;
+#ifdef HAVE_CHEEVOS
+         /* started anew for this game: its names are those of the list it was chosen from */
+         if (launched_from_cli && !label && retrorama_place_name(path_content, &label, &db_name) && label)
+            strlcpy(runloop_st->name.label, label, sizeof(runloop_st->name.label));
+#endif
 
          if (
                   settings
