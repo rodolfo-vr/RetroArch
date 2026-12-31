@@ -75,6 +75,15 @@ void menu_goals_enter(void);
 int menu_goals_mods(void);
 /* Main thread, for a new list: the number of mods of each of its first @max games. */
 void menu_goals_mods_rows(playlist_t *list, uint8_t *num, size_t max);
+/* spieler.tsv: how many can play it, 0: not in there, with the way they do */
+#define RR_PLAYERS_MASK  0x3f
+#define RR_PLAYERS_TURNS 0x40 /* one after the other */
+#define RR_PLAYERS_CABLE 0x80 /* only from handheld to handheld: alone here */
+/* Main thread: a game, and each of the first @max games of a new list. */
+uint8_t menu_goals_players(const char *db_name, const char *path);
+void menu_goals_players_rows(playlist_t *list, uint8_t *num, size_t max);
+/* Drawing thread: the game of the page. */
+uint8_t menu_goals_players_page(void);
 /* The list of the console for a mod started from the page of its original, which is in
  * no list under this path. NULL: no such file. */
 const char *menu_goals_mod_db(const char *path);

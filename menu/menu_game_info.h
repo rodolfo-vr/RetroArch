@@ -38,6 +38,8 @@ typedef struct
    bool band;                      /* the foot of the page belongs to the goals */
    bool sign;                      /* the goals bring the sign of the box on the right */
    int mods;                       /* how many there are, -1: it is one itself */
+   int players;                    /* how many can play at the same time, 0: no tag */
+   int turns;                      /* 1: they take turns, 2: only with a cable, so alone here */
 } menu_game_info_view_t;
 
 /* Main thread. Reads the record of a game when it is not the one shown already. */

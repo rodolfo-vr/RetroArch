@@ -62,6 +62,7 @@ typedef struct { char name[48]; char label[128]; char file[192]; } rr_mod_t;
 #define RR_LEVELS 64
 typedef struct
 {
+   uint8_t players;   /* see menu_goals_players() */
    int num_goals;     /* shown */
    int all, done;     /* counted */
    int num_ch;
@@ -97,6 +98,14 @@ static char rr_db[256];
 static char *rr_mods_buf;             /* mods.tsv, read once until the menu goes */
 static bool rr_mods_read = false;
 static char rr_mods_last[2][PATH_MAX_LENGTH]; /* the mod started last, and the list of its console */
+/* spieler.tsv: how many can play a game together, sorted, read once until the menu goes */
+typedef struct { const char *stem; uint16_t db; uint8_t num; } rr_players_t;
+static char *rr_players_buf;
+static rr_players_t *rr_players;
+static size_t rr_players_size;
+static const char *rr_players_db[64];
+static unsigned rr_players_dbs;
+static bool rr_players_read = false;
 static bool rr_enter = false;         /* the page opens by "play" */
 static bool rr_at_once = false;       /* it did, and the choice was made ready: back closes it */
 static size_t rr_mods_root;           /* as much of rr_game[1] is the folder with the games */
@@ -529,6 +538,106 @@ void menu_goals_mods_rows(playlist_t *list, uint8_t *num, size_t max)
    free(copy);
 }
 
+static int rr_players_order(const void *a, const void *b)
+{
+   const rr_players_t *x = (const rr_players_t*)a;
+   const rr_players_t *y = (const rr_players_t*)b;
+   return x->db != y->db ? (int)x->db - (int)y->db : strcmp(x->stem, y->stem);
+}
+
+/* "D db" starts a console, then "G file number kind" for each game more than one can play.
+ * kind: empty at the same time, w by turns, k only with a cable, which there is not here */
+static void rr_players_load(void)
+{
+   char p[PATH_MAX_LENGTH];
+   char *line, *next;
+   int64_t len  = 0;
+   size_t lines = 1;
+   if (rr_players_read)
+      return;
+   rr_players_read = true;
+   if (     !retrorama_path(p, sizeof(p), "spieler.tsv", NULL) || !path_is_valid(p)
+         || !filestream_read_file(p, (void**)&rr_players_buf, &len) || !rr_players_buf)
+      return;
+   for (line = rr_players_buf; (line = strchr(line, '\n')); line++)
+      lines++;
+   if (!(rr_players = (rr_players_t*)malloc(lines * sizeof(*rr_players))))
+      return;
+   for (line = rr_players_buf; line && *line; line = next)
+   {
+      char *f;
+      if ((next = strchr(line, '\n')))
+         *next++ = '\0';
+      line[strcspn(line, "\r")] = '\0';
+      f = rr_field(&line);
+      if (*f == 'D')
+      {
+         if (rr_players_dbs == ARRAY_SIZE(rr_players_db))
+            break;
+         rr_players_db[rr_players_dbs++] = rr_field(&line);
+      }
+      else if (*f == 'G' && rr_players_dbs)
+      {
+         rr_players_t *g = &rr_players[rr_players_size];
+         const char *kind;
+         int num;
+         g->stem = rr_field(&line);
+         num     = atoi(rr_field(&line));
+         kind    = rr_field(&line);
+         if (num < 1 || num > RR_PLAYERS_MASK)
+            continue;
+         g->db   = (uint16_t)(rr_players_dbs - 1);
+         g->num  = (uint8_t)(num | (*kind == 'w' ? RR_PLAYERS_TURNS : *kind == 'k' ? RR_PLAYERS_CABLE : 0));
+         rr_players_size++;
+      }
+   }
+   qsort(rr_players, rr_players_size, sizeof(*rr_players), rr_players_order);
+}
+
+uint8_t menu_goals_players(const char *db_name, const char *path)
+{
+   static unsigned last = 0;
+   char stem[256];
+   size_t n;
+   unsigned i, k;
+   rr_players_t key;
+   const rr_players_t *g;
+   if (!db_name || !path)
+      return 0;
+   rr_players_load();
+   n = strlen(db_name);
+   if (n > 4 && string_is_equal(db_name + n - 4, ".lpl"))
+      n -= 4;
+   for (i = 0; i < rr_players_dbs; i++)
+   {
+      k = (last + i) % rr_players_dbs;
+      if (!strncmp(rr_players_db[k], db_name, n) && !rr_players_db[k][n])
+         break;
+   }
+   if (i == rr_players_dbs)
+      return 0;
+   last     = k;
+   menu_game_info_stem(stem, sizeof(stem), path);
+   key.db   = (uint16_t)k;
+   key.stem = stem;
+   key.num  = 0;
+   g        = (const rr_players_t*)bsearch(&key, rr_players, rr_players_size, sizeof(key), rr_players_order);
+   return g ? g->num : 0;
+}
+
+void menu_goals_players_rows(playlist_t *list, uint8_t *num, size_t max)
+{
+   size_t i, n = list ? playlist_size(list) : 0;
+   memset(num, 0, max);
+   for (i = 0; i < n && i < max; i++)
+   {
+      const struct playlist_entry *entry = NULL;
+      playlist_get_index(list, i, &entry);
+      if (entry)
+         num[i] = menu_goals_players(entry->db_name, entry->path);
+   }
+}
+
 static void rr_mods_select(const char *path)
 {
    char *copy, *line, *next;
@@ -704,6 +813,7 @@ void menu_goals_select(const char *db_name, const char *stem, const char *path,
       free(copy);
    }
    rr_mods_select(path);
+   rr_g.players = menu_goals_players(db_name, path);
    rr_enter_now();
    rr_goals_publish();
 }
@@ -716,8 +826,20 @@ int menu_goals_mods(void)
    return g->num_mods ? g->num_mods : g->is_mod ? -1 : 0;
 }
 
+uint8_t menu_goals_players_page(void)
+{
+   return rr_goals_slot[retro_atomic_load_acquire_int(&rr_goals_front)].players;
+}
+
 void menu_goals_reset(void)
 {
+   free(rr_players_buf);
+   free(rr_players);
+   rr_players_buf  = NULL;
+   rr_players      = NULL;
+   rr_players_size = 0;
+   rr_players_dbs  = 0;
+   rr_players_read = false;
    free(rr_db_buf);
    free(rr_mods_buf);
    rr_db_buf     = NULL;

@@ -646,6 +646,8 @@ struct ozone_handle
    bool kino_mixed;
    uint8_t kino_game[KINO_GAMES];         /* row of the two below + 1 */
    uint8_t kino_mods[KINO_ROWS];          /* how many mods there are of the game in this row */
+   uint8_t kino_players[KINO_ROWS];       /* how many can play it, see menu_goals_players() */
+   bool kino_mods_any;                    /* a column of the list is for the mods */
    char kino_game_db[KINO_SYSTEMS][80];
    char kino_game_name[KINO_SYSTEMS][64];
 
@@ -3647,44 +3649,101 @@ static bool ozone_kino_is_mixed(ozone_handle_t *ozone, playlist_t *playlist)
    return num > 1;
 }
 
-/* A tag at the end of the row of a game of which there are mods, left of @value */
-static void ozone_kino_draw_mods(ozone_handle_t *ozone, gfx_display_t *p_disp,
+/* The tags of a row: how many can play it, how many mods there are */
+static int ozone_kino_tags(const ozone_handle_t *ozone, const file_list_t *list, size_t i,
+      char b[2][24])
+{
+   int n;
+   size_t idx = list->list[i].entry_idx;
+   b[0][0] = b[1][0] = '\0';
+   if (     !(ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+         || list->list[i].type != FILE_TYPE_RPL_ENTRY || idx >= KINO_ROWS)
+      return 0;
+#ifdef HAVE_CHEEVOS
+   n = ozone->kino_players[idx];
+   if ((n & RR_PLAYERS_MASK) > 1 && !(n & RR_PLAYERS_CABLE))
+      snprintf(b[0], sizeof(b[0]), (n & RR_PLAYERS_TURNS) ? "%d ABWECHSELND" : "%d SPIELER",
+            n & RR_PLAYERS_MASK);
+#endif
+   if ((n = ozone->kino_mods[idx]))
+      snprintf(b[1], sizeof(b[1]), n == 1 ? "1 MOD" : "%d MODS", n);
+   return (*b[0] ? 1 : 0) + (*b[1] ? 1 : 0);
+}
+
+static int ozone_kino_tag_width(const ozone_handle_t *ozone, const char *b, float s)
+{
+   return font_driver_get_message_width(ozone->fonts.entries_sublabel.font, b, strlen(b), 1.0f)
+         + (int)(24.0f * s);
+}
+
+/* What the tags and @value take from the name of the game */
+static int ozone_kino_tags_room(const ozone_handle_t *ozone, unsigned video_dims,
+      const file_list_t *list, size_t i, const char *value)
+{
+   char b[2][24];
+   float s = (float)VIDEO_SCALE_H(video_dims) / 1080.0f;
+   int k, w = 0;
+   if (!ozone_kino_tags(ozone, list, i, b))
+      return 0;
+   for (k = 0; k < 2; k++)
+      if (*b[k])
+         w += ozone_kino_tag_width(ozone, b[k], s) + (int)(12.0f * s);
+   if (*b[0] && ozone->kino_mods_any && !(value && *value)) /* the column of the mods is kept free */
+      w = ozone_kino_tag_width(ozone, b[0], s) + ozone_kino_tag_width(ozone, "5 MODS", s) + (int)(24.0f * s);
+   if (value && *value)
+      w += font_driver_get_message_width(ozone->fonts.entries_label.font,
+            value, strlen(value), 1.0f) + (int)(20.0f * s);
+   return w;
+}
+
+/* The tags at the end of a row, left of @value */
+static void ozone_kino_draw_tags(ozone_handle_t *ozone, gfx_display_t *p_disp,
       void *userdata, unsigned video_dims, const file_list_t *list, size_t i,
       const char *value, float right, float y, float alpha)
 {
-   char b[16];
+   static const float back[3][3] = {
+      { 0.31f, 0.88f, 0.82f }, { 1.00f, 0.82f, 0.30f }, { 0.14f, 0.26f, 0.31f } };
+   static const uint32_t ink[3]  = { 0x04211EFF, 0x231A05FF, 0x9FEFE6FF };
+   char b[2][24];
    float c[16];
-   int k, w, h, x, top;
+   int j, k, w, h, x, top;
+   float edge;
    font_data_impl_t *f = &ozone->fonts.entries_sublabel;
    float s             = (float)VIDEO_SCALE_H(video_dims) / 1080.0f;
-   size_t idx          = list->list[i].entry_idx;
 
-   if (     !(ozone->flags & OZONE_FLAG_IS_PLAYLIST)
-         || list->list[i].type != FILE_TYPE_RPL_ENTRY
-         || idx >= KINO_ROWS || !ozone->kino_mods[idx])
+   if (!ozone_kino_tags(ozone, list, i, b))
       return;
-   k = ozone->kino_mods[idx];
-   snprintf(b, sizeof(b), k == 1 ? "1 MOD" : "%d MODS", k);
    if (*value)
       right -= font_driver_get_message_width(ozone->fonts.entries_label.font,
             value, strlen(value), 1.0f) + 20.0f * s;
-   w   = font_driver_get_message_width(f->font, b, strlen(b), 1.0f) + (int)(24.0f * s);
-   h   = f->line_height + (int)(8.0f * s);
-   x   = (int)right - w;
-   top = (int)(y + (ozone->dimensions.entry_height - h) * 0.5f);
-   for (k = 0; k < 4; k++)
+   edge = right;
+   h    = f->line_height + (int)(8.0f * s);
+   top  = (int)(y + (ozone->dimensions.entry_height - h) * 0.5f);
+   for (j = 1; j >= 0; j--)
    {
-      c[k * 4 + 0] = 1.0f;
-      c[k * 4 + 1] = 0.82f;
-      c[k * 4 + 2] = 0.30f;
-      c[k * 4 + 3] = alpha;
+      int look = j == 0 && strstr(b[0], "ABW") ? 2 : j;
+      /* The number of players in a column of its own, mods or not */
+      if (j == 0 && !*value && ozone->kino_mods_any)
+         right = edge - ozone_kino_tag_width(ozone, "5 MODS", s) - 12.0f * s;
+      if (!*b[j])
+         continue;
+      w = ozone_kino_tag_width(ozone, b[j], s);
+      x = (int)right - w;
+      for (k = 0; k < 4; k++)
+      {
+         c[k * 4 + 0] = back[look][0];
+         c[k * 4 + 1] = back[look][1];
+         c[k * 4 + 2] = back[look][2];
+         c[k * 4 + 3] = alpha;
+      }
+      gfx_display_draw_quad(p_disp, userdata, video_dims, x, top,
+            VIDEO_SCALE_PACK((unsigned)w, (unsigned)h), video_dims, c, NULL);
+      gfx_display_draw_text(f->font, b[j], (float)x + 12.0f * s,
+            (float)top + 4.0f * s + f->line_ascender, video_dims,
+            COLOR_TEXT_ALPHA(ink[look], (uint32_t)(alpha * 255.0f)),
+            TEXT_ALIGN_LEFT, 1.0f, false, 1.0f, false);
+      right = (float)x - 12.0f * s;
    }
-   gfx_display_draw_quad(p_disp, userdata, video_dims, x, top,
-         VIDEO_SCALE_PACK((unsigned)w, (unsigned)h), video_dims, c, NULL);
-   gfx_display_draw_text(f->font, b, (float)x + 12.0f * s,
-         (float)top + 4.0f * s + f->line_ascender, video_dims,
-         COLOR_TEXT_ALPHA(0x231A05FF, (uint32_t)(alpha * 255.0f)),
-         TEXT_ALIGN_LEFT, 1.0f, false, 1.0f, false);
 }
 
 /* A bar of light in the system's colour, with a bright edge on the left */
@@ -6697,6 +6756,7 @@ border_iterate:
       ozone_node_t *node           = NULL;
       const char *entry_rich_label = NULL;
       const char *entry_value      = NULL;
+      unsigned tags_room;
       bool entry_selected          = false;
       int text_offset              = -ozone->dimensions.entry_icon_padding - ozone->dimensions.entry_icon_size;
       float *icon_color            = NULL;
@@ -6768,10 +6828,22 @@ border_iterate:
       else
          entry_rich_label  = e->path;
 
+      /* Tags at the end of the row: a long name ends before them */
+      tags_room = 0;
+      if (ozone_is_kino(ozone))
+      {
+         int room = ozone_kino_tags_room(ozone, video_dims, selection_buf, i, entry_value);
+         int most = (int)entry_width - ozone->dimensions.entry_icon_padding * 6;
+         if (     room > 0 && room < most
+               && font_driver_get_message_width(ozone->fonts.entries_label.font, entry_rich_label,
+                     strlen(entry_rich_label), 1.0f) + room > most)
+            tags_room = (unsigned)room;
+      }
+
       if (use_smooth_ticker)
       {
          ticker_smooth.selected    = entry_selected && (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR));
-         ticker_smooth.field_width = entry_width - ozone->dimensions.entry_icon_padding * 6;
+         ticker_smooth.field_width = entry_width - ozone->dimensions.entry_icon_padding * 6 - tags_room;
          ticker_smooth.src_str     = entry_rich_label;
          ticker_smooth.dst_str     = rich_label;
          ticker_smooth.dst_str_len = NAME_MAX_LENGTH;
@@ -6784,7 +6856,7 @@ border_iterate:
          ticker.s_len    = NAME_MAX_LENGTH;
          ticker.str      = entry_rich_label;
          ticker.selected = entry_selected && (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR));
-         ticker.len      = (entry_width - ozone->dimensions.entry_icon_padding * 6) / ozone->fonts.entries_label.glyph_width;
+         ticker.len      = (entry_width - ozone->dimensions.entry_icon_padding * 6 - tags_room) / ozone->fonts.entries_label.glyph_width;
 
          gfx_animation_ticker(&ticker);
       }
@@ -7161,7 +7233,7 @@ border_iterate:
             mymat);
 
       if (!old_list && ozone_is_kino(ozone))
-         ozone_kino_draw_mods(ozone, p_disp, userdata, video_dims,
+         ozone_kino_draw_tags(ozone, p_disp, userdata, video_dims,
                selection_buf, i, entry_value_ticker,
                (float)ozone->dimensions_sidebar_width + entry_padding + x_offset
                      + entry_width - ozone->dimensions.entry_icon_padding,
@@ -8632,8 +8704,12 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
          v.band       = false;
          v.sign       = false;
          v.mods       = 0;
+         v.players    = 0;
+         v.turns      = 0;
 #ifdef HAVE_CHEEVOS
          v.mods       = menu_goals_mods();
+         v.players    = menu_goals_players_page() & RR_PLAYERS_MASK;
+         v.turns      = menu_goals_players_page() >> 6;
          v.band       = menu_goals_available();
          v.sign       = menu_goals_versions();
 #endif
@@ -14840,6 +14916,15 @@ static void ozone_populate_entries(
    if (ozone_is_kino(ozone))
       menu_goals_mods_rows((ozone->flags & OZONE_FLAG_IS_PLAYLIST)
             ? playlist_get_cached() : NULL, ozone->kino_mods, KINO_ROWS);
+   if (ozone_is_kino(ozone))
+      menu_goals_players_rows((ozone->flags & OZONE_FLAG_IS_PLAYLIST)
+            ? playlist_get_cached() : NULL, ozone->kino_players, KINO_ROWS);
+   {
+      size_t row;
+      ozone->kino_mods_any = false;
+      for (row = 0; row < KINO_ROWS && !ozone->kino_mods_any; row++)
+         ozone->kino_mods_any = ozone->kino_mods[row] != 0;
+   }
 #endif
 
    if (     !(ozone->flags & OZONE_FLAG_IS_PLAYLIST)

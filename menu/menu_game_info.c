@@ -857,28 +857,55 @@ static void gi_picture(const menu_game_info_view_t *v, gfx_thumbnail_t *t,
 #define GI_TAKE(slot) (*(gfx_surface_t * volatile *)&(slot))
 
 /* The page in the dress of its console */
-/* A tag on the edge of the frame at @mid, @y: are there mods of this game? */
+/* A tag on the edge of a frame, its middle at @mid, @y */
+static void gi_tag(const menu_game_info_view_t *v, const char *b, float mid, float y, float s,
+      uint32_t back, uint32_t ink)
+{
+   int w = gi_width(v->font_small, b, strlen(b)) + (int)(36 * s);
+   int h = v->font_small->line_height + (int)(12 * s);
+   gi_quad(v, (int)mid - w / 2 - (int)(3 * s), (int)y - h / 2 - (int)(3 * s),
+         w + (int)(6 * s), h + (int)(6 * s), 0.05f, 0.04f, 0.10f, 1.0f);
+   gi_quad(v, (int)mid - w / 2, (int)y - h / 2, w, h, ((back >> 16) & 0xff) / 255.0f,
+         ((back >> 8) & 0xff) / 255.0f, (back & 0xff) / 255.0f, 1.0f);
+   gi_text(v, v->font_small, b, (int)mid - w / 2 + (int)(18 * s),
+         (int)y - h / 2 + (int)(6 * s), ink);
+}
+
+/* Are there mods of this game? */
 static void gi_draw_mods(const menu_game_info_view_t *v, float mid, float y, float s)
 {
    char b[32];
-   int w, h;
-   bool any = v->mods != 0;
    if (v->mods < 0)
       strlcpy(b, "MOD", sizeof(b));
-   else if (!any)
+   else if (!v->mods)
       strlcpy(b, "NOCH KEINE MODS", sizeof(b));
    else
       snprintf(b, sizeof(b), v->mods == 1 ? "1 MOD" : "%d MODS", v->mods);
-   w = gi_width(v->font_small, b, strlen(b)) + (int)(36 * s);
-   h = v->font_small->line_height + (int)(12 * s);
-   gi_quad(v, (int)mid - w / 2 - (int)(3 * s), (int)y - h / 2 - (int)(3 * s),
-         w + (int)(6 * s), h + (int)(6 * s), 0.05f, 0.04f, 0.10f, 1.0f);
-   if (any)
-      gi_quad(v, (int)mid - w / 2, (int)y - h / 2, w, h, 1.0f, 0.82f, 0.30f, 1.0f);
+   gi_tag(v, b, mid, y, s, v->mods ? 0xFFD14D : 0x332E4A, v->mods ? 0x231A05 : 0xB9B4CB);
+}
+
+/* The number of players among the facts: ours, which has been looked at, before the record's */
+static const char *gi_players(const menu_game_info_view_t *v, const char *record, char *s, size_t len)
+{
+   if (v->players < 1 || v->turns == 2)
+      return record;
+   snprintf(s, len, v->players == 1 ? "1" : "1 bis %d", v->players);
+   return s;
+}
+
+/* Can more than one play it? */
+static void gi_draw_players(const menu_game_info_view_t *v, float mid, float y, float s)
+{
+   char b[48];
+   if (v->players < 2)
+      return;
+   if (v->turns == 2)
+      strlcpy(b, "HIER NUR ALLEIN", sizeof(b));
+   else if (v->turns)
+      snprintf(b, sizeof(b), "%d SPIELER, ABWECHSELND", v->players);
    else
-      gi_quad(v, (int)mid - w / 2, (int)y - h / 2, w, h, 0.20f, 0.18f, 0.29f, 1.0f);
-   gi_text(v, v->font_small, b, (int)mid - w / 2 + (int)(18 * s),
-         (int)y - h / 2 + (int)(6 * s), any ? 0x231A05 : 0xB9B4CB);
+      snprintf(b, sizeof(b), v->players == 2 ? "%d SPIELER" : "BIS %d SPIELER", v->players);
+   gi_tag(v, b, mid, y, s, v->turns ? 0x24424E : 0x4FE0D0, v->turns ? 0x9FEFE6 : 0x04211E);
 }
 
 static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
@@ -904,7 +931,8 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
    uint32_t accent = 0xFFE27A;
    int i, pass;
    bool rated = *g->rating[0] != '\0' && !v->band;
-   bool facts = *g->year || *g->genre || *g->players || *g->modes || *g->maker
+   char who[16];
+   bool facts = *g->year || *g->genre || *gi_players(v, g->players, who, sizeof(who)) || *g->modes || *g->maker
          || (v->band && *g->rating[0]);
    int level  = g->level ? g->level : 2; /* who waits where nobody has judged */
    float lh_t = v->font_text->line_height * 1.16f;
@@ -1033,7 +1061,7 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
          gi_flush(v);
       x = gi_fact(v, GI_S_YEAR,    g->year,    tx, y + 26.0f * s, s, text);
       x = gi_fact(v, GI_S_GENRE,   g->genre,   x,  y + 26.0f * s, s, text);
-      x = gi_fact(v, GI_S_PLAYERS, g->players, x,  y + 26.0f * s, s, text);
+      x = gi_fact(v, GI_S_PLAYERS, gi_players(v, g->players, who, sizeof(who)), x,  y + 26.0f * s, s, text);
       if (v->band && *g->rating[0])
          x = gi_fact(v, GI_S_RATING, g->rating[0], x, y + 26.0f * s, s, text);
       if (v->band && !text)
@@ -1147,6 +1175,7 @@ static void gi_draw_skin(const menu_game_info_view_t *v, gfx_surface_t *tex)
    if (sh > 0.0f)
       gi_picture(v, v->title, rx + in2 + rw - 22.0f * s - sw * 0.5f,
             bot - 40.0f * s - sh, 420.0f * s, sh, &sw, &sh, true);
+   gi_draw_players(v, left + in1 + lw * 0.5f, ch > 0.0f ? y + 4.0f * s : ly + lh - 4.0f * s, s);
    gi_draw_mods(v, left + in1 + lw * 0.5f, ch > 0.0f ? y + ch + 44.0f * s : ly + 4.0f * s, s);
 }
 
@@ -1277,10 +1306,12 @@ void menu_game_info_draw(const menu_game_info_view_t *v)
    {
       const char *head[5];
       const char *val[5];
+      char who[16];
       int n = 0;
       if (*g->year)    { head[n] = "JAHR";     val[n++] = g->year; }
       if (*g->genre)   { head[n] = "GENRE";    val[n++] = g->genre; }
-      if (*g->players) { head[n] = "SPIELER";  val[n++] = g->players; }
+      if (*gi_players(v, g->players, who, sizeof(who)))
+                       { head[n] = "SPIELER";  val[n++] = gi_players(v, g->players, who, sizeof(who)); }
       if (*g->modes)   { head[n] = "SPIELMODI"; val[n++] = g->modes; }
       if (*g->maker)   { head[n] = "VON";      val[n++] = g->maker; }
       for (i = 0, cx = x; i < n; i++)
