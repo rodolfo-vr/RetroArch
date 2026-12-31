@@ -40,6 +40,7 @@
 #ifdef HAVE_CHEEVOS
 #include "cheevos/cheevos.h"
 #include "retrorama.h"
+#include "abend.h"
 #endif
 
 #ifdef HAVE_GFX_WIDGETS
@@ -5823,7 +5824,7 @@ size_t command_event_save_auto_state(void)
    _len += strlcpy_lit(savestate_name_auto + _len, ".auto",
            sizeof(savestate_name_auto) - _len);
 #ifdef HAVE_CHEEVOS
-   if (*retrorama_challenge() || retrorama_help())
+   if (*retrorama_challenge() || retrorama_help() || abend_on())
       return 0;
 #endif
    if (!resume_guard_may_save(savestate_name_auto))
@@ -5932,7 +5933,8 @@ bool command_event_load_auto_state(void)
     * and an existing .auto state file outranks stale metadata. */
 
 #ifdef HAVE_CHEEVOS
-   if (rcheevos_hardcore_active() || *retrorama_challenge() || retrorama_help())
+   /* a round of an evening begins at its own state: one kept from the last round would come on top of it */
+   if (rcheevos_hardcore_active() || *retrorama_challenge() || retrorama_help() || abend_on())
       return false;
 #endif
 #ifdef HAVE_NETWORKING
