@@ -44,6 +44,7 @@
 #include <winsock2.h>
 #endif
 
+#include "../retrorama.h"
 #include "input_driver.h"
 #ifdef HAVE_THREADS
 #include "input_key_lane.h"
@@ -16310,7 +16311,7 @@ int16_t input_driver_state_wrapper(unsigned port, unsigned device,
 
          if (     id == RETRO_DEVICE_ID_JOYPAD_MASK
                || (input_st->frame_valid.asked & port_bit)
-               || socd_h || socd_v || turns)
+               || socd_h || socd_v || turns || retrorama_coin_on())
          {
             input_st->frame_view_joypad[port] = input_state_internal(
                   input_st, settings, port, RETRO_DEVICE_JOYPAD, 0,
@@ -16403,6 +16404,25 @@ int16_t input_driver_state_wrapper(unsigned port, unsigned device,
 
    if (input_st->cmd_input && !input_cmd_forbidden())
       result = input_cmd_state(input_st, port, device, idx, id, result);
+
+   /* Arcade: Start puts a coin in first. Once a frame, from all that is pressed. */
+   if (     retrorama_coin_on()
+         && (device & RETRO_DEVICE_MASK) == RETRO_DEVICE_JOYPAD && idx == 0
+         && (   id == RETRO_DEVICE_ID_JOYPAD_MASK || id == RETRO_DEVICE_ID_JOYPAD_START
+             || id == RETRO_DEVICE_ID_JOYPAD_SELECT))
+   {
+      const uint16_t port_bit = (uint16_t)(1 << port);
+      if (!(input_st->frame_valid.coin & port_bit))
+      {
+         int16_t all = input_st->frame_view_joypad[port];
+         if (input_st->cmd_input && !input_cmd_forbidden())
+            all = input_cmd_state(input_st, port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK, all);
+         input_st->coin_joypad[port] = retrorama_coin(port, all);
+         input_st->frame_valid.coin |= port_bit;
+      }
+      result = (id == RETRO_DEVICE_ID_JOYPAD_MASK) ? input_st->coin_joypad[port]
+            : ((uint16_t)input_st->coin_joypad[port] >> id) & 1;
+   }
 
    /* Register any analog stick input requests for
     * this 'virtual' (core) port.  The first one switches

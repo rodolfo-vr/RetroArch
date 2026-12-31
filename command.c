@@ -5858,7 +5858,7 @@ void command_event_init_cheats(
    allow_cheats                 &= !(bsv_movie_data != NULL);
 #endif
 
-   if (!allow_cheats)
+   if (!retrorama_cheats_begin(runloop_state_get_ptr()->system.info.library_name) || !allow_cheats)
       return;
 
    cheat_manager_alloc_if_empty();

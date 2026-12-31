@@ -10430,82 +10430,25 @@ unsigned menu_displaylist_build_list(
                      msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF),
                      sizeof(off_string) - _len);
             }
-            else
+            else if (num_cheats < 1)
             {
+               const char *core = runloop_state_get_ptr()->system.info.library_name;
                if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_START_OR_CONT),
-                        MENU_ENUM_LABEL_CHEAT_START_OR_CONT_STR,
-                        MENU_ENUM_LABEL_CHEAT_START_OR_CONT,
-                        MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_CHEAT_APPLY_AFTER_LOAD,
-                        PARSE_ONLY_BOOL, false) == 0)
-                  count++;
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                        MENU_ENUM_LABEL_CHEAT_APPLY_AFTER_TOGGLE,
-                        PARSE_ONLY_BOOL, false) == 0)
-                  count++;
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_FILE_LOAD),
-                        MENU_ENUM_LABEL_CHEAT_FILE_LOAD_STR,
-                        MENU_ENUM_LABEL_CHEAT_FILE_LOAD,
-                        MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_FILE_LOAD_APPEND),
-                        MENU_ENUM_LABEL_CHEAT_FILE_LOAD_APPEND_STR,
-                        MENU_ENUM_LABEL_CHEAT_FILE_LOAD_APPEND,
-                        MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_FILE_SAVE_AS),
-                        MENU_ENUM_LABEL_CHEAT_FILE_SAVE_AS_STR,
-                        MENU_ENUM_LABEL_CHEAT_FILE_SAVE_AS,
-                        MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_ADD_NEW_TOP),
-                        MENU_ENUM_LABEL_CHEAT_ADD_NEW_TOP_STR,
-                        MENU_ENUM_LABEL_CHEAT_ADD_NEW_TOP,
-                        MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_ADD_NEW_BOTTOM),
-                        MENU_ENUM_LABEL_CHEAT_ADD_NEW_BOTTOM_STR,
-                        MENU_ENUM_LABEL_CHEAT_ADD_NEW_BOTTOM,
-                        MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_DELETE_ALL),
-                        MENU_ENUM_LABEL_CHEAT_DELETE_ALL_STR,
-                        MENU_ENUM_LABEL_CHEAT_DELETE_ALL,
-                        MENU_SETTING_ACTION, 0, 0, NULL))
-                  count++;
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_RELOAD_CHEATS),
-                        MENU_ENUM_LABEL_CHEAT_RELOAD_CHEATS_STR,
-                        MENU_ENUM_LABEL_CHEAT_RELOAD_CHEATS,
-                        MENU_SETTING_ACTION, 0, 0, NULL))
+                        core && string_is_equal(core, "FinalBurn Neo")
+                        ? "Arcade: Cheats stehen unter Spieloptionen, Punkt Cheat"
+                        : "Für dieses Spiel liegen keine Cheats bereit",
+                        MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY_STR,
+                        MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY,
+                        FILE_TYPE_NONE, 0, 0, NULL))
                   count++;
             }
 
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_APPLY_CHANGES),
-                     MENU_ENUM_LABEL_CHEAT_APPLY_CHANGES_STR,
-                     MENU_ENUM_LABEL_CHEAT_APPLY_CHANGES,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
-
-            _len = strlcpy(cheat_label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT), sizeof(cheat_label));
-
             for (i = 0; i < num_cheats; i++)
             {
-               size_t new_len = _len;
                const char *cheat_description = cheat_manager_get_desc(i);
-               new_len += snprintf(cheat_label + _len, sizeof(cheat_label) - _len, " #%u: ", i);
-               if (cheat_description && *cheat_description)
-                  strlcpy(cheat_label + new_len, cheat_description, sizeof(cheat_label) - new_len);
+               if (!cheat_description || !*cheat_description)
+                  cheat_description = cheat_manager_get_code(i);
+               strlcpy(cheat_label, cheat_description ? cheat_description : "?", sizeof(cheat_label));
 
                /* If a search is active, skip non-matching
                 * entries */

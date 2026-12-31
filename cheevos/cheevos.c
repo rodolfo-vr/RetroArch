@@ -1266,6 +1266,12 @@ void rcheevos_test(void)
    }
 #endif
 
+   if (retrorama_cheated())
+   {
+      rc_client_idle(rcheevos_locals.client);
+      return;
+   }
+
    if (rcheevos_memory_wait > 0)
    {
       /* no word from the core: go on with what there is */

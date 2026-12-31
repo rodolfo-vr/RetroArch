@@ -41,6 +41,7 @@
 #include "cheevos/cheevos.h"
 #endif
 
+#include "retrorama.h"
 #include "cheat_manager.h"
 
 #include "msg_hash.h"
@@ -102,6 +103,12 @@ void cheat_manager_apply_cheats(bool notification_show_cheats_applied)
             core_set_cheat(&cheat_info);
       }
    }
+
+   for (i = 0; i < cheat_st->size && !cheat_st->cheats[i].state; i++);
+   if (i < cheat_st->size)
+      retrorama_cheat_used();
+   else
+      notification_show_cheats_applied = false; /* none is on: nothing to tell */
 
    if (cheat_st->size && notification_show_cheats_applied)
    {
@@ -711,9 +718,7 @@ void cheat_manager_update(cheat_manager_t *handle, unsigned handle_idx)
       return;
 
    _len = snprintf(msg, sizeof(msg),
-         "%s #%u: %s: %s",
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT),
-         handle_idx,
+         "%s: %s",
          handle->cheats[handle_idx].desc
             ? (handle->cheats[handle_idx].desc)
             : (handle->cheats[handle_idx].code),
@@ -846,7 +851,13 @@ void cheat_manager_load_game_specific_cheats(const char *path_cheat_database)
             false))
    {
       if (cheat_manager_load(cheat_file, true))
+      {
+         /* A game starts with all of them off: one that was forgotten would keep the achievements away. */
+         unsigned i;
+         for (i = 0; i < cheat_manager_state.size; i++)
+            cheat_manager_state.cheats[i].state = false;
          RARCH_LOG("[Cheats] Load game-specific cheatfile: \"%s\".\n", cheat_file);
+      }
    }
 }
 

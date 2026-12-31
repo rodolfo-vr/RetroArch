@@ -122,11 +122,10 @@ static int shader_action_preset_parameter_right(unsigned type, const char *label
 int generic_action_cheat_toggle(size_t idx, unsigned type, const char *label,
       bool wraparound)
 {
-   settings_t           *settings = config_get_ptr();
-
+   /* at once: "apply changes" as a step of its own is easily missed. The list shows what is on. */
    cheat_manager_toggle_index(
-         settings->bools.apply_cheats_after_toggle,
-         settings->bools.notification_show_cheats_applied,
+         true,
+         false,
          (unsigned)idx);
 
    return 0;

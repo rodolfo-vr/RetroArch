@@ -7182,7 +7182,16 @@ STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_wifi_networks_list, ACTION_OK_DL_WIFI_NE
 #endif
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_compressed_archive_push, ACTION_OK_DL_COMPRESSED_ARCHIVE_PUSH)
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_compressed_archive_push_detect_core, ACTION_OK_DL_COMPRESSED_ARCHIVE_PUSH_DETECT_CORE)
-STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_cheat, ACTION_OK_DL_CHEAT_DETAILS_SETTINGS_LIST)
+/* A switches the cheat, as left and right do */
+static int action_ok_cheat(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+#ifdef HAVE_CHEATS
+   return generic_action_cheat_toggle(type - MENU_SETTINGS_CHEAT_BEGIN, type, label, false);
+#else
+   return 0;
+#endif
+}
 #ifdef _3DS
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_menu_bottom_list, ACTION_OK_DL_MENU_BOTTOM_SETTINGS_LIST)
 #endif

@@ -846,6 +846,7 @@ typedef struct
     * input_driver_poll(), and when the core's first analog request
     * changes analog-to-d-pad for the port. */
    int16_t frame_view_joypad[MAX_USERS];
+   int16_t coin_joypad[MAX_USERS]; /* arcade: the buttons with the coin put in */
    /* What SET_INPUT holds for each port: stick axes (left X and Y,
     * right X and Y) standing in for the port's own while not 0, and
     * RetroPad buttons added to its own. */
@@ -884,6 +885,7 @@ typedef struct
       uint16_t joypad_cache;
       uint16_t view;
       uint16_t asked;
+      uint16_t coin;
       uint16_t snapshot;    /* pads snapshotted */
       uint16_t sticks[2];
       uint16_t pad_state;   /* pad_state_cache[port] holds this poll's mask */

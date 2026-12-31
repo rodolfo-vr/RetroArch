@@ -1051,25 +1051,7 @@ static int action_bind_sublabel_cheat_desc(
       const char *label, const char *path,
       char *s, size_t len)
 {
-   size_t _len          = 0;
-   unsigned cheat_index = (type - MENU_SETTINGS_CHEAT_BEGIN);
-
-   if (cheat_manager_state.cheats)
-   {
-      if (cheat_manager_state.cheats[cheat_index].handler == CHEAT_HANDLER_TYPE_EMU)
-      {
-         const char *code = cheat_manager_get_code(cheat_index);
-         _len += strlcpy(s + _len,
-               (code && *code)
-                  ? code
-                  : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE),
-               len - _len);
-      }
-      else
-         _len += snprintf(s + _len, len - _len, "%08X",
-               cheat_manager_state.cheats[cheat_index].address);
-   }
-
+   *s = '\0'; /* the code itself tells nobody anything */
    return 0;
 }
 #endif

@@ -888,6 +888,63 @@ void retrorama_frame(void)
    }
 }
 
+/* ---- cheats and coins ---- */
+
+static bool rr_cheated, rr_coin, rr_coin_said;
+static struct { uint8_t t; bool held; } rr_coins[16];
+#define RR_COIN_DOWN  6 /* frames */
+#define RR_COIN_WAIT 18 /* the machine has to count it before Start means anything */
+#define RR_COIN_DONE 28
+
+bool retrorama_cheats_begin(const char *core)
+{
+   char path[PATH_MAX_LENGTH];
+   bool own   = *rr_challenge || abend_on(); /* these have rules of their own */
+   rr_cheated = false;
+   memset(rr_coins, 0, sizeof(rr_coins));
+   rr_coin    = !own && core && (   string_is_equal(core, "FinalBurn Neo")
+         || string_is_equal(core, "FB Alpha 2012") || string_is_equal(core, "MAME 2010"))
+         && rr_path(path, sizeof(path), "muenzen-aus.txt", NULL) && !path_is_valid(path);
+   if (rr_coin && !rr_coin_said)
+   {
+      rr_coin_said = true;
+      rr_say("Start wirft die Münze selbst ein", 2500);
+   }
+   return !own;
+}
+
+void retrorama_cheat_used(void)
+{
+   if (!rr_cheated && !*rr_help)
+      rr_say("Mit Cheats: Bis zum nächsten Start gibt es keine Erfolge", 2500);
+   rr_cheated = true;
+}
+
+bool retrorama_cheated(void) { return rr_cheated; }
+bool retrorama_coin_on(void) { return rr_coin; }
+
+/* Once a frame and port. Start goes down: coin, a moment, Start. */
+int16_t retrorama_coin(unsigned port, int16_t buttons)
+{
+   const int16_t coin = 1 << RETRO_DEVICE_ID_JOYPAD_SELECT, start = 1 << RETRO_DEVICE_ID_JOYPAD_START;
+   bool now           = (buttons & start) != 0;
+   if (!rr_coin || port >= ARRAY_SIZE(rr_coins))
+      return buttons;
+   if (now && !rr_coins[port].held && !rr_coins[port].t)
+      rr_coins[port].t = 1;
+   rr_coins[port].held = now;
+   if (!rr_coins[port].t)
+      return buttons;
+   buttons &= ~start;
+   if (rr_coins[port].t <= RR_COIN_DOWN)
+      buttons |= coin;
+   else if (rr_coins[port].t > RR_COIN_WAIT)
+      buttons |= start;
+   if (++rr_coins[port].t > RR_COIN_DONE)
+      rr_coins[port].t = 0;
+   return buttons;
+}
+
 void retrorama_content_closed(void)
 {
    rr_challenge[0] = '\0';

@@ -62,6 +62,17 @@ void retrorama_game_ready(void);
 bool retrorama_server_call(const rc_api_request_t *request,
       rc_client_server_callback_t callback, void *callback_data, rc_client_t *client);
 
+/* ---- cheats and coins ---- */
+
+/* A game starts. false: no cheats here (challenge, Spieleabend). */
+bool retrorama_cheats_begin(const char *core);
+/* A cheat has been switched on: no achievements until the game is started again. */
+void retrorama_cheat_used(void);
+bool retrorama_cheated(void);
+/* Arcade: Start puts a coin in first. on: is that so for this game? buttons: what the port presses. */
+bool retrorama_coin_on(void);
+int16_t retrorama_coin(unsigned port, int16_t buttons);
+
 /* ---- for abend.c ---- */
 
 bool retrorama_abend_order(const char *id);
