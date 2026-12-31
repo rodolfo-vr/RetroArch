@@ -34,6 +34,9 @@
 #endif
 #include "cheevos/cheevos.h"
 #include "verbosity.h"
+#ifdef HAVE_MENU
+#include "menu/menu_retrorama.h"
+#endif
 
 #define RR_FIRST "_erstes"
 
@@ -256,10 +259,13 @@ void retrorama_place_save(const char *content, const char *label)
       return;
    if (content && *content && !abend_on())
    {
-      /* a mod is started from the row of its original: the system of the row is not said to be its own */
-      bool own = string_is_equal(content, rr_place.game);
+      const char *db = string_is_equal(content, rr_place.game) ? rr_place.db : NULL;
+#ifdef HAVE_MENU
+      if (!db) /* a mod, started from the page of its original */
+         db = menu_goals_mod_db(content);
+#endif
       snprintf(line, sizeof(line), "%s\t%u\t%s\t%s\t%s\t%s\n", rr_place.list, (unsigned)rr_place.row,
-            rr_place.game, own ? rr_place.db : "", label ? label : "", content);
+            rr_place.game, db ? db : "", label ? label : "", content);
       rr_write(path, line, strlen(line));
    }
    else if (path_is_valid(path))
