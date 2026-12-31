@@ -11647,11 +11647,14 @@ void runloop_path_set_names(void)
 
 #ifdef HAVE_CHEATS
    if (*runloop_st->runtime_content_path_basename)
-      fill_pathname(
-            runloop_st->name.cheatfile,
+   {
+      /* the extension is off already: fill_pathname() would take "Super Mario Bros. 3" for "Super Mario Bros" */
+      strlcpy(runloop_st->name.cheatfile,
             runloop_st->runtime_content_path_basename,
-            ".cht",
             sizeof(runloop_st->name.cheatfile));
+      strlcat(runloop_st->name.cheatfile, ".cht",
+            sizeof(runloop_st->name.cheatfile));
+   }
 #endif
 }
 

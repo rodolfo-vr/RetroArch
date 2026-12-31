@@ -856,6 +856,7 @@ void cheat_manager_load_game_specific_cheats(const char *path_cheat_database)
          unsigned i;
          for (i = 0; i < cheat_manager_state.size; i++)
             cheat_manager_state.cheats[i].state = false;
+         cheat_manager_state.ptr = 0; /* the hotkeys start with the first one again */
          RARCH_LOG("[Cheats] Load game-specific cheatfile: \"%s\".\n", cheat_file);
       }
    }
