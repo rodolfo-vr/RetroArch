@@ -39,6 +39,7 @@
 
 #include <formats/video_hw_frame.h>
 #include "../cores/internal_cores.h"
+#include "../abend.h"
 #include "video_driver.h"
 #include "video_hdr_metadata.h"
 #include "gfx_instrument.h"
@@ -8123,6 +8124,11 @@ void video_driver_frame(const void *data, unsigned width,
    bool widgets_active            = p_dispwidget->active;
 #endif
    recording_state_t *recording_st= recording_state_get_ptr();
+
+   /* A round of a Spieleabend with a twist */
+   if (data && abend_twisted() && !(data = abend_picture(data, width, height, pitch,
+               video_driver_pix_fmt == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2)))
+      return;
 
    /* Per-frame catch-all publish of the viewport-parameter snapshot
     * (main thread; plain settings toggles land within a frame, the

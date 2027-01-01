@@ -132,6 +132,7 @@ bool android_get_vfs_authorized_locations(
 #include "resume_guard.h"
 #ifdef HAVE_CHEEVOS
 #include "retrorama.h"
+#include "abend.h"
 #endif
 #include "camera/camera_driver.h"
 #include "location_driver.h"
@@ -10477,6 +10478,8 @@ int runloop_iterate(void)
     * fast-forward drops */
    video_driver_ff_frameskip_decide(runloop_st->core_run_time);
 
+   abend_hurry_begin();
+   do
    {
 #ifdef HAVE_RUNAHEAD
       bool run_ahead_enabled            = settings->bools.run_ahead_enabled;
@@ -10503,7 +10506,7 @@ int runloop_iterate(void)
 #endif
          frame_advanced = core_run();
          resume_guard_frame();
-   }
+   } while (abend_hurry_more());
 
    runloop_load_deferred_auto_state();
 

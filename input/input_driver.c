@@ -45,6 +45,7 @@
 #endif
 
 #include "../retrorama.h"
+#include "../abend.h"
 #include "input_driver.h"
 #ifdef HAVE_THREADS
 #include "input_key_lane.h"
@@ -16248,7 +16249,7 @@ static int16_t input_cmd_state(input_driver_state_t *input_st,
    return result;
 }
 
-int16_t input_driver_state_wrapper(unsigned port, unsigned device,
+static int16_t input_driver_state_read(unsigned port, unsigned device,
       unsigned idx, unsigned id)
 {
    input_driver_state_t
@@ -16462,6 +16463,20 @@ int16_t input_driver_state_wrapper(unsigned port, unsigned device,
 #endif
 
    return result;
+}
+
+int16_t input_driver_state_wrapper(unsigned port, unsigned device,
+      unsigned idx, unsigned id)
+{
+   /* A round of a Spieleabend with a twist: the game gets other buttons than those that are held */
+   if (     (device & RETRO_DEVICE_MASK) == RETRO_DEVICE_JOYPAD && idx == 0
+         && (id < RARCH_FIRST_CUSTOM_BIND || id == RETRO_DEVICE_ID_JOYPAD_MASK) && abend_twisted())
+   {
+      uint16_t held = abend_buttons(port,
+            (uint16_t)input_driver_state_read(port, device, 0, RETRO_DEVICE_ID_JOYPAD_MASK));
+      return id == RETRO_DEVICE_ID_JOYPAD_MASK ? (int16_t)held : (int16_t)((held >> id) & 1);
+   }
+   return input_driver_state_read(port, device, idx, id);
 }
 
 #ifdef HAVE_HID

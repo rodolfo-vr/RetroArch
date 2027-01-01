@@ -1,7 +1,8 @@
 /* Retrorama, "Spieleabend": see abend.h.
  *
  *   <root>/abend/runden.tsv     one round a line, see runden.py: id, kind, list, console, file, seconds, badge, name,
- *                               rule, goal, out, value, unit, start, group ("boss" or nothing)
+ *                               rule, goal, out, value, unit, start, group ("boss", "liga" or nothing),
+ *                               where the energy lies, for the twists
  *   <root>/abend/<start>.state  where it starts
  *   <root>/abend/stand.tsv      the evening that is on
  *   <root>/abend/zuletzt.tsv    what was played last, those come back late
@@ -10,6 +11,7 @@
  *
  * Goal, out and value are conditions of rcheevos, looked at once a frame. Everybody has the whole time: who dies
  * starts over while the clock runs on. */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,6 +32,7 @@
 #include "retroarch.h"
 #include "runloop.h"
 #include "verbosity.h"
+#include "gfx/video_driver.h"
 #include "cheevos/cheevos.h"
 #include "deps/rcheevos/include/rc_runtime_types.h"
 #ifdef HAVE_GFX_WIDGETS
@@ -47,6 +50,8 @@ static char *ab_buf;                        /* runden.tsv, the strings of the po
 static abend_round_t ab_pool[ABEND_POOL];
 static int ab_pool_num;
 static int ab_plan[ABEND_ROUNDS];           /* of this evening, places in the pool */
+static uint32_t ab_plan_twists[ABEND_ROUNDS];
+static char ab_mark[64];                    /* of this round among the best marks: with a twist it is another one */
 static char ab_on[32];                      /* the round the loaded game was started for */
 static char ab_game[PATH_MAX_LENGTH];       /* and its file */
 static bool ab_go_wanted;                   /* a turn begins as soon as its game is there */
@@ -60,12 +65,49 @@ static void *ab_mem[3];
 static rc_trigger_t *ab_goal, *ab_out;
 static rc_value_t *ab_value;
 
+/* The twists */
+typedef struct { uint32_t at; unsigned bytes, one, full; } ab_energy_t;
+static ab_energy_t ab_own, ab_foe;          /* bytes 0: not known */
+static int ab_hiccup;                       /* the button that is pressed */
+static uint16_t ab_held[2][16];             /* of the last frames */
+static uint32_t ab_ticks;                   /* frames of the turn, never back to 0 in it */
+static unsigned ab_risen;                   /* frames the boss is still getting up, 1: has been */
+static bool ab_foe_seen;                    /* ... and had enough before */
+static bool ab_fast_first;                  /* the run of the core that nobody sees */
+
 static const unsigned ab_points[] = {5, 3, 2, 1};
 
 const abend_t *abend_get(void) { return &ab; }
 bool abend_running(void)       { return ab.phase == ABEND_PLAY && (ab_live || ab_after); }
 bool abend_finale(void)        { return ab.num_rounds > 2 && ab.at == ab.num_rounds - 1; }
 bool abend_on(void)            { return *ab_on != '\0'; }
+
+bool abend_twisted(void)       { return ab.twists && abend_running(); }
+
+static const struct { const char *name, *rule; } ab_twist[ABEND_TWISTS] = {
+   {"Spiegelwelt",       "Bild und Steuerung sind seitenverkehrt"},
+   {"Verkehrte Hände",   "Links ist rechts und rechts ist links"},
+   {"Kopfstand",         "Das Bild steht auf dem Kopf"},
+   {"Licht aus",         "Nur ein Scheinwerfer wandert über das Bild"},
+   {"Filmriss",          "Alle paar Sekunden ist das Bild kurz weg"},
+   {"Zeitraffer",        "Alles läuft anderthalbmal so schnell"},
+   {"Schluckauf",        "Der Controller drückt manchmal von selbst"},
+   {"Lange Leitung",     "Jeder Druck kommt eine Viertelsekunde später an"},
+   {"Ein Versuch",       "Wer stirbt, ist raus"},
+   {"Glaskinn",          "Du hältst nur einen einzigen Treffer aus"},
+   {"High Noon",         "Der erste Treffer entscheidet, für beide"},
+   {"Stehaufmännchen",   "Kurz vor dem Ende steht der Boss wieder auf"}
+};
+
+const char *abend_twist_name(int i)
+{
+   return i >= 0 && i < ABEND_TWISTS ? ab_twist[i].name : i == ABEND_TWIST_RANDOM ? "Überraschung" : "Ganz normal";
+}
+
+const char *abend_twist_rule(int i)
+{
+   return i >= 0 && i < ABEND_TWISTS ? ab_twist[i].rule : "";
+}
 
 static char *ab_file(const char *name, char *path, size_t len)
 {
@@ -102,6 +144,42 @@ static char *ab_line(char **next)
    l[strcspn(l, "\r")] = '\0';
    *next = e;
    return l;
+}
+
+/* "i531=1 b771=1/176 w j0": own energy and the boss's, each with what one hit more would end, the boss's full one;
+ * I and B are 16 bits wide; j the button for the hiccups. What is missing does not go with the fight. */
+static uint32_t ab_twist_read(const char *s, ab_energy_t *own, ab_energy_t *foe, int *button)
+{
+   uint32_t can = (1u << ABEND_GLASS) - 1;
+   memset(own, 0, sizeof(*own));
+   memset(foe, 0, sizeof(*foe));
+   *button = RETRO_DEVICE_ID_JOYPAD_B;
+   while (s && *s)
+   {
+      char what = *s++, *e;
+      if (what == 'j')
+         *button = (int)strtol(s, &e, 10) & 15;
+      else if (what == 'i' || what == 'I' || what == 'b' || what == 'B')
+      {
+         ab_energy_t *q = what == 'i' || what == 'I' ? own : foe;
+         q->at    = (uint32_t)strtoul(s, &e, 16);
+         q->bytes = what == 'I' || what == 'B' ? 2 : 1;
+         if (*e == '=')
+            q->one  = (unsigned)strtoul(e + 1, &e, 10);
+         if (*e == '/')
+            q->full = (unsigned)strtoul(e + 1, &e, 10);
+      }
+      else
+         continue;
+      s = e;
+   }
+   if (own->bytes)
+      can |= 1u << ABEND_GLASS;
+   if (own->bytes && foe->bytes)
+      can |= 1u << ABEND_NOON;
+   if (foe->bytes && foe->full > 3)
+      can |= 1u << ABEND_REVIVAL;
+   return can;
 }
 
 /* ---- the pool ---- */
@@ -166,7 +244,15 @@ static void ab_pool_read(void)
       r->value   = ab_field(&line);
       strlcpy(r->unit,  ab_field(&line), sizeof(r->unit));
       strlcpy(r->start, ab_field(&line), sizeof(r->start));
-      r->boss    = !strcmp(ab_field(&line), "boss");
+      kind       = ab_field(&line);
+      r->group   = !strcmp(kind, "boss") ? ABEND_BOSSES : !strcmp(kind, "liga") ? ABEND_LEAGUE : ABEND_MIXED;
+      r->twist   = ab_field(&line);
+      if (r->group == ABEND_BOSSES)
+      {
+         ab_energy_t a, b;
+         int button;
+         r->twists = ab_twist_read(r->twist, &a, &b, &button);
+      }
       if (*r->start && r->seconds)
          ab_pool_num++;
    }
@@ -192,18 +278,20 @@ static void ab_pool_read(void)
 }
 
 /* Everybody fights a boss alone, two controllers change nothing there */
-static bool ab_fits(const abend_round_t *r, bool duels, bool bosses)
+static bool ab_fits(const abend_round_t *r, bool duels, int group)
 {
-   return r->there && (bosses ? r->boss && r->kind != ABEND_DUEL : duels || r->kind != ABEND_DUEL);
+   if (!r->there || (r->kind == ABEND_DUEL && (group || !duels)))
+      return false;
+   return group ? r->group == group : r->group != ABEND_LEAGUE; /* those take too long to come in between */
 }
 
-unsigned abend_available(bool duels, bool bosses)
+unsigned abend_available(bool duels, int group)
 {
    int i;
    unsigned n = 0;
    ab_pool_read();
    for (i = 0; i < ab_pool_num; i++)
-      if (ab_fits(&ab_pool[i], duels, bosses))
+      if (ab_fits(&ab_pool[i], duels, group))
          n++;
    return n;
 }
@@ -225,13 +313,13 @@ static void ab_save(void)
    char s[4096];
    size_t n;
    int i;
-   n = snprintf(s, sizeof(s), "V\t1\t%lld\t%d\t%d\t%d\t%u\t%d\n", (long long)time(NULL), ab.at, ab.num_rounds,
-         ab.duels ? 1 : 0, ab.records, ab.bosses ? 1 : 0);
+   n = snprintf(s, sizeof(s), "V\t1\t%lld\t%d\t%d\t%d\t%u\t%d\t%d\n", (long long)time(NULL), ab.at, ab.num_rounds,
+         ab.duels ? 1 : 0, ab.records, ab.group, ab.twist);
    for (i = 0; i < ab.num_players && n < sizeof(s); i++)
       n += snprintf(s + n, sizeof(s) - n, "P\t%s\t%s\t%d\t%d\t%u\t%d\n",
             ab.p[i].id, ab.p[i].name, ab.p[i].avatar, ab.p[i].level, ab.p[i].points, ab.p[i].joker_gone ? 1 : 0);
    for (i = 0; i < ab.num_rounds && n < sizeof(s); i++)
-      n += snprintf(s + n, sizeof(s) - n, "R\t%s\n", ab_pool[ab_plan[i]].id);
+      n += snprintf(s + n, sizeof(s) - n, "R\t%s\t%u\n", ab_pool[ab_plan[i]].id, ab_plan_twists[i]);
    if (n < sizeof(s))
       ab_store("stand.tsv", s);
 }
@@ -276,7 +364,7 @@ static void ab_best_read(void)
    next = buf;
    while ((line = ab_line(&next)))
    {
-      if (!string_is_equal(ab_field(&line), ab.round.id))
+      if (!string_is_equal(ab_field(&line), ab_mark))
          continue;
       /* a round with another time is another round */
       if (strtoul(ab_field(&line), NULL, 10) != ab.round.seconds)
@@ -295,15 +383,15 @@ static void ab_best_write(void)
    size_t size;
    if (!buf && path_is_valid(path)) /* there, but not to be read: the others are not lost */
       return;
-   snprintf(add, sizeof(add), "%s\t%u\t%d\t%s\t%lld\n", ab.round.id, ab.round.seconds, ab.best_value,
+   snprintf(add, sizeof(add), "%s\t%u\t%d\t%s\t%lld\n", ab_mark, ab.round.seconds, ab.best_value,
          ab.best_name, (long long)time(NULL));
    size = (buf ? strlen(buf) : 0) + strlen(add) + 2;
    if ((out = (char*)malloc(size)))
    {
-      size_t n = strlen(ab.round.id);
+      size_t n = strlen(ab_mark);
       *out     = '\0';
       while ((line = ab_line(&next)))
-         if (*line && !(!strncmp(line, ab.round.id, n) && line[n] == '\t'))
+         if (*line && !(!strncmp(line, ab_mark, n) && line[n] == '\t'))
          {
             strlcat(out, line, size);
             strlcat(out, "\n", size);
@@ -338,7 +426,12 @@ bool abend_joker(void)
 static void ab_round_begin(void)
 {
    int i, k, order[ABEND_PLAYERS];
-   ab.round = ab_pool[ab_plan[ab.at]];
+   ab.round  = ab_pool[ab_plan[ab.at]];
+   ab.twists = ab_plan_twists[ab.at] & ab.round.twists;
+   if (ab.twists)
+      snprintf(ab_mark, sizeof(ab_mark), "%s+%x", ab.round.id, (unsigned)ab.twists);
+   else
+      strlcpy(ab_mark, ab.round.id, sizeof(ab_mark));
    for (i = 0; i < ab.num_players; i++)
    {
       ab.p[i].played = ab.p[i].reached = false;
@@ -394,7 +487,30 @@ static bool ab_in_text(const char *text, const char *id)
    return false;
 }
 
-bool abend_begin(const abend_player_t *p, int num, int rounds, bool duels, bool bosses)
+/* One of those that go with the fight, not the one from before, and none that would take back or hide the other */
+static uint32_t ab_twist_pick(uint32_t can, uint32_t not_these)
+{
+   static const uint32_t apart[] = {(1u << ABEND_MIRROR) | (1u << ABEND_SWAPPED),
+      (1u << ABEND_SPOT) | (1u << ABEND_BLINK), (1u << ABEND_GLASS) | (1u << ABEND_NOON),
+      (1u << ABEND_NOON) | (1u << ABEND_REVIVAL), (1u << ABEND_ONCE) | (1u << ABEND_NOON),
+      (1u << ABEND_ONCE) | (1u << ABEND_GLASS)};
+   unsigned i, n = 0, k;
+   for (i = 0; i < ARRAY_SIZE(apart); i++)
+      if (apart[i] & not_these)
+         can &= ~apart[i];
+   can &= ~not_these;
+   for (i = 0; i < ABEND_TWISTS; i++)
+      n += (can >> i) & 1;
+   if (!n)
+      return 0;
+   k = ab_random(n);
+   for (i = 0; i < ABEND_TWISTS; i++)
+      if ((can >> i) & 1 && !k--)
+         break;
+   return 1u << i;
+}
+
+bool abend_begin(const abend_player_t *p, int num, int rounds, bool duels, int group, int twist)
 {
    int cand[ABEND_POOL], n = 0, i, k;
    char path[PATH_MAX_LENGTH], *old;
@@ -404,7 +520,8 @@ bool abend_begin(const abend_player_t *p, int num, int rounds, bool duels, bool 
    if (num < 2)
       duels = false;
    for (i = 0; i < ab_pool_num; i++)
-      if (ab_fits(&ab_pool[i], duels, bosses))
+      if (     ab_fits(&ab_pool[i], duels, group)
+            && (twist < 0 || group != ABEND_BOSSES || ((ab_pool[i].twists >> twist) & 1)))
          cand[n++] = i;
    if (!n)
       return false;
@@ -432,7 +549,8 @@ bool abend_begin(const abend_player_t *p, int num, int rounds, bool duels, bool 
       rounds = n;
    memset(&ab, 0, sizeof(ab));
    ab.duels  = duels;
-   ab.bosses = bosses;
+   ab.group  = group;
+   ab.twist  = group == ABEND_BOSSES ? twist : ABEND_TWIST_NONE;
    /* never the same game twice in a row, and no two duels, as long as there is something else */
    for (ab.num_rounds = 0; ab.num_rounds < rounds; ab.num_rounds++)
    {
@@ -449,6 +567,37 @@ bool abend_begin(const abend_player_t *p, int num, int rounds, bool duels, bool 
          }
       ab_plan[ab.num_rounds] = cand[pick];
       cand[pick]             = -1;
+   }
+   for (i = 0; i < ab.num_rounds; i++)
+   {
+      uint32_t can = ab_pool[ab_plan[i]].twists, t = 0;
+      if (ab.twist >= 0)
+         t = 1u << ab.twist;
+      else if (ab.twist == ABEND_TWIST_RANDOM)
+      {
+         t = ab_twist_pick(can, i ? ab_plan_twists[i - 1] : 0);
+         if (ab.num_rounds > 2 && i == ab.num_rounds - 1) /* two at once in the last one */
+            t |= ab_twist_pick(can, t);
+      }
+      ab_plan_twists[i] = t;
+   }
+   if (group == ABEND_LEAGUE)
+   {
+      /* The four and the champion come at the end and in their order, the others before them */
+      int plan[ABEND_ROUNDS], top = 0, m = 0;
+      for (i = 0; i < ab_pool_num; i++)
+         top += ab_fits(&ab_pool[i], duels, group) && !strcmp(ab_pool[i].twist, "top") ? 1 : 0;
+      for (i = 0; i < ab.num_rounds && m + top < ab.num_rounds; i++)
+         if (strcmp(ab_pool[ab_plan[i]].twist, "top"))
+            plan[m++] = ab_plan[i];
+      for (i = 0; i < n && m + top < ab.num_rounds; i++) /* too many of the four were drawn */
+         if (cand[i] >= 0 && strcmp(ab_pool[cand[i]].twist, "top"))
+            plan[m++] = cand[i];
+      for (i = 0; i < ab_pool_num && m < ab.num_rounds; i++)
+         if (ab_fits(&ab_pool[i], duels, group) && !strcmp(ab_pool[i].twist, "top"))
+            plan[m++] = i;
+      if (m == ab.num_rounds)
+         memcpy(ab_plan, plan, sizeof(int) * m);
    }
    ab.num_players = num;
    memcpy(ab.p, p, sizeof(*p) * num);
@@ -476,11 +625,12 @@ bool abend_again(void)
 {
    abend_player_t p[ABEND_PLAYERS];
    int num = ab.num_players, rounds = ab.num_rounds;
-   bool duels = ab.duels, bosses = ab.bosses;
+   int group = ab.group, twist = ab.twist;
+   bool duels = ab.duels;
    if (ab.phase != ABEND_FINAL)
       return false;
    memcpy(p, ab.p, sizeof(p));
-   return abend_begin(p, num, rounds, duels, bosses);
+   return abend_begin(p, num, rounds, duels, group, twist);
 }
 
 static bool ab_stand_read(bool take)
@@ -489,6 +639,7 @@ static bool ab_stand_read(bool take)
    char *buf = ab_file("stand.tsv", path, sizeof(path)), *next = buf, *line;
    abend_t t;
    int plan[ABEND_ROUNDS], n = 0, want = 0;
+   uint32_t twists[ABEND_ROUNDS];
    bool ok = false;
    memset(&t, 0, sizeof(t));
    while ((line = ab_line(&next)))
@@ -503,7 +654,13 @@ static bool ab_stand_read(bool take)
          want = atoi(ab_field(&line));
          t.duels   = atoi(ab_field(&line)) != 0;
          t.records = (unsigned)strtoul(ab_field(&line), NULL, 10);
-         t.bosses  = atoi(ab_field(&line)) != 0;
+         t.group   = atoi(ab_field(&line));
+         if (t.group < 0 || t.group >= ABEND_GROUPS)
+            t.group = ABEND_MIXED;
+         f         = ab_field(&line);
+         t.twist   = *f ? atoi(f) : ABEND_TWIST_NONE; /* an evening from before there were any */
+         if (t.twist < ABEND_TWIST_RANDOM || t.twist >= ABEND_TWISTS)
+            t.twist = ABEND_TWIST_NONE;
          ok   = (long long)time(NULL) - when < 86400;
       }
       else if (*f == 'P' && t.num_players < ABEND_PLAYERS)
@@ -521,6 +678,7 @@ static bool ab_stand_read(bool take)
          int k = ab_pool_find(ab_field(&line));
          if (k < 0 || !ab_pool[k].there)
             break;
+         twists[n] = (uint32_t)strtoul(ab_field(&line), NULL, 10);
          plan[n++] = k;
       }
    }
@@ -531,6 +689,7 @@ static bool ab_stand_read(bool take)
       t.num_rounds = n;
       ab           = t;
       memcpy(ab_plan, plan, sizeof(plan));
+      memcpy(ab_plan_twists, twists, sizeof(int) * n);
       ab_round_begin();
    }
    return ok;
@@ -804,6 +963,11 @@ bool abend_go(void)
    ab_frames    = 0;
    ab_after     = 0;
    ab_best      = 0;
+   ab_ticks     = 0;
+   ab_risen     = 0;
+   ab_foe_seen  = false;
+   memset(ab_held, 0, sizeof(ab_held));
+   ab_twist_read(ab.round.twist, &ab_own, &ab_foe, &ab_hiccup);
    if (ab_here())
    {
       strlcpy(ab_on, ab.round.id, sizeof(ab_on));
@@ -878,6 +1042,164 @@ static uint32_t RC_CCONV ab_peek(uint32_t address, uint32_t num, void *ud)
    return v;
 }
 
+/* ---- the twists ---- */
+
+static unsigned ab_energy(const ab_energy_t *q)
+{
+   return ab_peek(q->at, q->bytes, NULL);
+}
+
+/* Some games write a large number there when it is over */
+static bool ab_gone(const ab_energy_t *q) { return q->full && ab_energy(q) > q->full; }
+
+static void ab_energy_set(const ab_energy_t *q, unsigned v)
+{
+   unsigned i;
+   for (i = 0; i < q->bytes; i++)
+   {
+      uint8_t *p = rcheevos_patch_address(q->at + i);
+      if (p)
+         *p = (uint8_t)(v >> (8 * i));
+   }
+}
+
+/* After the conditions have been looked at, or what is written here would be taken for a hit */
+static void ab_twist_frame(void)
+{
+   unsigned i;
+   ab_ticks++;
+   for (i = 0; i < 2; i++)
+      ab_held[i][ab_ticks & 15] = ab_held[i][(ab_ticks - 1) & 15];
+   if (     (ab.twists & ((1u << ABEND_GLASS) | (1u << ABEND_NOON)))
+         && ab_own.bytes && ab_energy(&ab_own) > ab_own.one && !ab_gone(&ab_own))
+      ab_energy_set(&ab_own, ab_own.one);
+   if ((ab.twists & (1u << ABEND_NOON)) && ab_foe.bytes && ab_energy(&ab_foe) > ab_foe.one && !ab_gone(&ab_foe))
+      ab_energy_set(&ab_foe, ab_foe.one);
+   if ((ab.twists & (1u << ABEND_REVIVAL)) && ab_foe.bytes)
+   {
+      unsigned v = ab_energy(&ab_foe);
+      if (!ab_risen && ab_foe_seen && v > 0 && v <= ab_foe.full / 3)
+      {
+         ab_risen = 12; /* for some frames: those worked out in advance may bring back an older one */
+         retrorama_say("Er steht wieder auf!", 1500);
+      }
+      if (v > ab_foe.full / 3 && v <= ab_foe.full)
+         ab_foe_seen = true;
+      if (ab_risen > 1)
+      {
+         ab_risen--;
+         ab_energy_set(&ab_foe, ab_foe.full);
+      }
+   }
+}
+
+uint16_t abend_buttons(unsigned port, uint16_t held)
+{
+   const uint16_t lr = (1 << RETRO_DEVICE_ID_JOYPAD_LEFT) | (1 << RETRO_DEVICE_ID_JOYPAD_RIGHT);
+   if (port > 1 || !abend_running())
+      return held;
+   if (ab.twists & (1u << ABEND_LAG))
+   {
+      ab_held[port][ab_ticks & 15] = held;
+      held = ab_held[port][(ab_ticks - 15) & 15];
+   }
+   if ((ab.twists & ((1u << ABEND_MIRROR) | (1u << ABEND_SWAPPED))) && (held & lr) && (held & lr) != lr)
+      held ^= lr;
+   /* for a sixth of a second, two to four seconds apart */
+   if (ab.twists & (1u << ABEND_HICCUP))
+   {
+      uint32_t part = ab_ticks / 180, at = 30 + (part * 2654435761u >> 16) % 130;
+      if (ab_ticks % 180 >= at && ab_ticks % 180 < at + 10)
+         held |= (uint16_t)(1 << ab_hiccup);
+   }
+   return held;
+}
+
+bool abend_hurry(void)       { return (ab.twists & (1u << ABEND_HURRY)) && ab_live; }
+void abend_hurry_begin(void) { ab_fast_first = abend_hurry() && (ab_frames & 1); }
+
+bool abend_hurry_more(void)
+{
+   bool more     = ab_fast_first;
+   ab_fast_first = false;
+   return more;
+}
+
+const void *abend_picture(const void *data, unsigned width, unsigned height, size_t pitch, unsigned bytes)
+{
+   static uint8_t *out;
+   static size_t size;
+   unsigned x, y;
+   if (ab_fast_first)
+      return NULL;
+   /* nothing new, a picture of the graphics chip, or this one has been here already and is only shown again */
+   if (!data || data == RETRO_HW_FRAME_BUFFER_VALID || (const uint8_t*)data == out || !abend_twisted())
+      return data;
+   if (!(ab.twists & ((1u << ABEND_MIRROR) | (1u << ABEND_HEADSTAND) | (1u << ABEND_SPOT) | (1u << ABEND_BLINK))))
+      return data;
+   if (width * bytes > pitch)
+      return data;
+   if (size < pitch * height)
+   {
+      uint8_t *more = (uint8_t*)realloc(out, pitch * height);
+      if (!more)
+         return data;
+      out  = more;
+      size = pitch * height;
+   }
+   if ((ab.twists & (1u << ABEND_BLINK)) && ab_ticks % 260 >= 200 && ab_ticks > 200)
+   {
+      memset(out, 0, pitch * height);
+      return out;
+   }
+   for (y = 0; y < height; y++)
+   {
+      const uint8_t *in = (const uint8_t*)data + pitch * ((ab.twists & (1u << ABEND_HEADSTAND)) ? height - 1 - y : y);
+      uint8_t *to       = out + pitch * y;
+      if (!(ab.twists & (1u << ABEND_MIRROR)))
+         memcpy(to, in, width * bytes);
+      else if (bytes == 2)
+         for (x = 0; x < width; x++)
+            ((uint16_t*)to)[x] = ((const uint16_t*)in)[width - 1 - x];
+      else
+         for (x = 0; x < width; x++)
+            ((uint32_t*)to)[x] = ((const uint32_t*)in)[width - 1 - x];
+   }
+   if (ab.twists & (1u << ABEND_SPOT))
+   {
+      /* a light as on a stage: to and fro, and a little up and down; around it an eighth of the picture is left */
+      float t = (float)ab_ticks / 60.0f, h = (float)height;
+      float cx = (0.5f + 0.36f * sinf(t * 0.9f)) * (float)width, cy = (0.56f + 0.24f * sinf(t * 1.37f + 1.0f)) * h;
+      float r  = 0.30f * h, wide = (float)width / (h * 4.0f / 3.0f); /* points of the core are not always square */
+      bool rgb565 = video_state_get_ptr()->pix_fmt == RETRO_PIXEL_FORMAT_RGB565;
+      for (y = 0; y < height; y++)
+      {
+         float dy  = (float)y - cy, in = r * r - dy * dy;
+         int half  = in > 0.0f ? (int)(sqrtf(in) * wide) : -1;
+         int from  = half < 0 ? (int)width : (int)cx - half, to = half < 0 ? (int)width : (int)cx + half;
+         uint8_t *l = out + pitch * y;
+         for (x = 0; x < width; x++)
+         {
+            if ((int)x == from && to > from)
+            {
+               x = (unsigned)to < width ? (unsigned)to : width - 1;
+               continue;
+            }
+            if (from < 0 && x == 0 && to > 0)
+            {
+               x = (unsigned)to < width ? (unsigned)to : width - 1;
+               continue;
+            }
+            if (bytes == 4)
+               ((uint32_t*)l)[x] = (((uint32_t*)l)[x] >> 3) & 0x1F1F1F;
+            else
+               ((uint16_t*)l)[x] = (((uint16_t*)l)[x] >> 3) & (rgb565 ? 0x18E3 : 0x0C63);
+         }
+      }
+   }
+   return out;
+}
+
 void abend_result(char *s, size_t len, const abend_round_t *r, const abend_player_t *p)
 {
    if (r->kind == ABEND_TIME)
@@ -925,7 +1247,8 @@ static void ab_turn_end(bool reached, int winner)
    {
       a->played  = true;
       a->reached = reached;
-      a->value   = ab.round.kind == ABEND_TIME && reached ? (int)ab_frames : ab_best;
+      a->value   = ab.round.kind == ABEND_TIME && reached ? (int)ab_frames
+                 : (ab.twists & (1u << ABEND_NOON)) ? 0 : ab_best; /* there is no halfway */
       abend_result(res, sizeof(res), &ab.round, a);
       snprintf(msg, sizeof(msg), "%s: %s", reached ? "Geschafft" : "Zeit ist um", res);
       if (ab.num_players == 1)
@@ -1000,8 +1323,12 @@ void abend_frame(void)
       ab_turn_end(true, 0);
    else if (ab_frames >= limit)
       ab_turn_end(false, 0);
+   else if (out && (ab.twists & (1u << ABEND_ONCE)))
+      ab_turn_end(false, 0);
    else if (out)
       retrorama_state_again(); /* over, the clock runs on */
+   if (ab.twists && ab_live)
+      ab_twist_frame();
    if (ab_live && (ab_frames % 6 == 1))
    {
       char s[48];

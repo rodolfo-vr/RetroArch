@@ -57,6 +57,7 @@
 #include "../tasks/task_audio_mixer.h"
 #if defined(HAVE_MENU) && defined(HAVE_CHEEVOS)
 #include "../menu/menu_klang.h"
+#include "../abend.h"
 #define AUDIO_KLANG_THERE() klang_there()
 #else
 #define AUDIO_KLANG_THERE() false
@@ -5162,6 +5163,11 @@ void audio_driver_publish_runloop(void)
       v |= AUDIO_SNAP_WRITER_HELD;
    audio_driver_st.writer_held = false;
    ratio = settings->floats.slowmotion_ratio;
+   if (abend_hurry()) /* three frames of the game in two: its sound is squeezed the same way */
+   {
+      v    |= AUDIO_SNAP_SLOWMOTION;
+      ratio = 2.0f / 3.0f;
+   }
    memcpy(&ratio_bits, &ratio, sizeof(ratio_bits));
    retro_atomic_store_release_int(
          &audio_driver_st.runloop_slowmotion_bits, ratio_bits);

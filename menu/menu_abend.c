@@ -38,8 +38,9 @@ typedef struct
    bool in[AB_POOL];
    int num, sel, row, length, pads, count;
    bool old;            /* an evening that was left can go on */
-   bool bosses;         /* nothing but bosses */
-   unsigned rounds[3];  /* there are: with one, with two controllers, bosses */
+   int group;           /* mixed, bosses, the league */
+   int twist;           /* of the bosses */
+   unsigned rounds[ABEND_GROUPS + 1]; /* there are of each; the last one: mixed with two controllers */
    /* the evening */
    int focus;           /* what is chosen in the pause */
    bool asked;          /* the pause was asked for on a card */
@@ -49,6 +50,8 @@ typedef struct
 
 static const int ab_length[] = {5, 8, 12};
 static const char * const ab_length_name[] = {"Kurz", "Normal", "Lang"};
+
+static const char * const ab_group_name[ABEND_GROUPS] = {"Bunt gemischt", "Best of Bosse", "Pokémon-Liga"};
 
 static ab_view_t ab_v;              /* the main thread's own */
 static ab_view_t ab_slot[3];
@@ -127,7 +130,7 @@ bool menu_abend_title(void)
    return ab_v.page == AB_SETUP || (ab_v.page == AB_GAME && abend_get()->phase == ABEND_FINAL);
 }
 
-bool menu_abend_possible(void) { return abend_available(false, false) > 0; }
+bool menu_abend_possible(void) { return abend_available(false, ABEND_MIXED) > 0; }
 
 static int ab_chosen(void)
 {
@@ -178,9 +181,10 @@ void menu_abend_open(void)
    }
    ab_v.pads      = pads > 1 ? 1 : 0;
    ab_v.length    = 1;
-   ab_v.rounds[0] = abend_available(false, false);
-   ab_v.rounds[1] = abend_available(true, false);
-   ab_v.rounds[2] = abend_available(false, true);
+   ab_v.twist     = ABEND_TWIST_NONE;
+   for (i = 0; i < ABEND_GROUPS; i++)
+      ab_v.rounds[i] = abend_available(false, i);
+   ab_v.rounds[ABEND_GROUPS] = abend_available(true, ABEND_MIXED);
    ab_v.old       = abend_unfinished();
    ab_v.row       = AB_WHO;
    ab_phase_seen  = -1;
@@ -280,6 +284,27 @@ static void ab_leave(bool keep)
       command_event(CMD_EVENT_CLOSE_CONTENT, NULL);
 }
 
+/* There is something to choose from */
+static bool ab_choice(const ab_view_t *p) { return p->rounds[ABEND_BOSSES] || p->rounds[ABEND_LEAGUE]; }
+
+static int ab_group_next(const ab_view_t *p, int step)
+{
+   int g = p->group + step;
+   while (g >= 0 && g < ABEND_GROUPS && !p->rounds[g])
+      g += step;
+   return g >= 0 && g < ABEND_GROUPS ? g : p->group;
+}
+
+/* Through them: as it is, by chance, each one */
+static int ab_twist_next(int t, int step)
+{
+   int at = t == ABEND_TWIST_NONE ? 0 : t == ABEND_TWIST_RANDOM ? 1 : t + 2;
+   at    += step;
+   if (at < 0 || at >= ABEND_TWISTS + 2)
+      return t;
+   return at == 0 ? ABEND_TWIST_NONE : at == 1 ? ABEND_TWIST_RANDOM : at - 2;
+}
+
 static bool ab_setup_action(enum menu_action action)
 {
    int step = action == MENU_ACTION_LEFT ? -1 : action == MENU_ACTION_RIGHT ? 1 : 0;
@@ -291,13 +316,13 @@ static bool ab_setup_action(enum menu_action action)
       case MENU_ACTION_UP:
          if (ab_v.row > 0)
             ab_v.row--;
-         if (ab_v.row == AB_WHAT && !ab_v.rounds[2])
+         if (ab_v.row == AB_WHAT && !ab_choice(&ab_v))
             ab_v.row--;
          break;
       case MENU_ACTION_DOWN:
          if (ab_v.row < AB_GO)
             ab_v.row++;
-         if (ab_v.row == AB_WHAT && !ab_v.rounds[2])
+         if (ab_v.row == AB_WHAT && !ab_choice(&ab_v))
             ab_v.row++;
          break;
       case MENU_ACTION_LEFT:
@@ -308,13 +333,15 @@ static bool ab_setup_action(enum menu_action action)
                ab_v.sel += step;
          }
          else if (ab_v.row == AB_WHAT)
-            ab_v.bosses = step > 0;
+            ab_v.group = ab_group_next(&ab_v, step);
          else if (ab_v.row == AB_LONG)
          {
             if (ab_v.length + step >= 0 && ab_v.length + step < (int)ARRAY_SIZE(ab_length))
                ab_v.length += step;
          }
-         else if (ab_v.row == AB_PADS && !ab_v.bosses)
+         else if (ab_v.row == AB_PADS && ab_v.group == ABEND_BOSSES)
+            ab_v.twist = ab_twist_next(ab_v.twist, step);
+         else if (ab_v.row == AB_PADS && !ab_v.group)
             ab_v.pads = step > 0 ? 1 : 0;
          break;
       case MENU_ACTION_SEARCH:
@@ -336,11 +363,22 @@ static bool ab_setup_action(enum menu_action action)
                ab_v.in[ab_v.sel] = !ab_v.in[ab_v.sel];
          }
          else if (ab_v.row == AB_WHAT)
-            ab_v.bosses = !ab_v.bosses;
+         {
+            int g = ab_group_next(&ab_v, 1);
+            ab_v.group = g == ab_v.group ? ABEND_MIXED : g;
+         }
          else if (ab_v.row == AB_LONG)
             ab_v.length = (ab_v.length + 1) % (int)ARRAY_SIZE(ab_length);
          else if (ab_v.row == AB_PADS)
-            ab_v.pads   = ab_v.bosses ? ab_v.pads : !ab_v.pads;
+         {
+            if (ab_v.group == ABEND_BOSSES)
+            {
+               int t = ab_twist_next(ab_v.twist, 1);
+               ab_v.twist = t == ab_v.twist ? ABEND_TWIST_NONE : t;
+            }
+            else if (!ab_v.group)
+               ab_v.pads = !ab_v.pads;
+         }
          else if (ab_chosen() > 0)
          {
             abend_player_t p[ABEND_PLAYERS];
@@ -348,7 +386,7 @@ static bool ab_setup_action(enum menu_action action)
             for (i = 0; i < ab_v.num && n < ABEND_PLAYERS; i++)
                if (ab_v.in[i])
                   p[n++] = ab_v.p[i];
-            if (abend_begin(p, n, ab_length[ab_v.length], ab_v.pads == 1, ab_v.bosses))
+            if (abend_begin(p, n, ab_length[ab_v.length], ab_v.pads == 1, ab_v.group, ab_v.twist))
             {
                ab_v.page     = AB_GAME;
                ab_phase_seen = -1;
@@ -539,32 +577,39 @@ static void ab_draw_setup(const menu_retrorama_view_t *v, const ab_view_t *p)
             p->in[i] ? 0x9BE8A8 : AB_GREY, 1.0f, 1);
    }
    {
-      int w = (int)(1100 * s), h = (int)((p->rounds[2] ? 74 : 86) * s), y = (int)(592 * s), left = (W - w) / 2, k;
-      int step = h + (int)((p->rounds[2] ? 12 : 18) * s);
+      int w = (int)(1100 * s), h = (int)((ab_choice(p) ? 74 : 86) * s), y = (int)(592 * s), left = (W - w) / 2, k;
+      int step = h + (int)((ab_choice(p) ? 12 : 18) * s);
       int ty = (h - v->font_text->line_height) / 2;
-      for (k = p->rounds[2] ? AB_WHAT : AB_LONG; k <= AB_PADS; k++, y += step)
+      for (k = ab_choice(p) ? AB_WHAT : AB_LONG; k <= AB_PADS; k++, y += step)
       {
          bool l, r;
          ab_box(v, left, y, w, h, p->row == k);
-         rr_text(v, v->font_text, k == AB_WHAT ? "Was wird gespielt?" : k == AB_LONG ? "Wie lange?" : "Controller", left + (int)(32 * s), y + ty, AB_LILAC, 1.0f, 0);
+         rr_text(v, v->font_text, k == AB_WHAT ? "Was wird gespielt?" : k == AB_LONG ? "Wie lange?"
+               : p->group == ABEND_BOSSES ? "Boss-Modus" : "Controller", left + (int)(32 * s), y + ty, AB_LILAC, 1.0f, 0);
          if (k == AB_WHAT)
          {
-            strlcpy(b, p->bosses ? "Best of Bosse" : "Bunt gemischt", sizeof(b));
-            l = p->bosses;
-            r = !p->bosses;
+            strlcpy(b, ab_group_name[p->group], sizeof(b));
+            l = ab_group_next(p, -1) != p->group;
+            r = ab_group_next(p, 1) != p->group;
          }
          else if (k == AB_LONG)
          {
-            unsigned want = (unsigned)ab_length[p->length], have = p->rounds[p->bosses ? 2 : p->pads && chosen > 1];
+            unsigned want = (unsigned)ab_length[p->length], have = p->rounds[p->group ? p->group : p->pads && chosen > 1 ? ABEND_GROUPS : 0];
             snprintf(b, sizeof(b), "%s · %u Runden", ab_length_name[p->length], want < have ? want : have);
             l = p->length > 0;
             r = p->length < (int)ARRAY_SIZE(ab_length) - 1;
          }
+         else if (p->group == ABEND_BOSSES)
+         {
+            l = ab_twist_next(p->twist, -1) != p->twist;
+            r = ab_twist_next(p->twist, 1) != p->twist;
+            strlcpy(b, abend_twist_name(p->twist), sizeof(b));
+         }
          else
          {
-            l = !p->bosses && p->pads > 0;
-            r = !p->bosses && p->pads == 0;
-            strlcpy(b, p->bosses ? "Einer, jeder kämpft für sich" : chosen == 1 ? "Einer, allein gibt es keine Duelle"
+            l = !p->group && p->pads > 0;
+            r = !p->group && p->pads == 0;
+            strlcpy(b, p->group ? "Einer, jeder kämpft für sich" : chosen == 1 ? "Einer, allein gibt es keine Duelle"
                   : p->pads ? "Zwei, auch Duelle gegeneinander" : "Einer, reihum weitergeben", sizeof(b));
          }
          rr_text(v, v->font_text, b, left + w - (int)(72 * s), y + ty, AB_WHITE, 1.0f, 2);
@@ -656,6 +701,8 @@ static void ab_draw_card(const menu_retrorama_view_t *v, const ab_view_t *p)
       rr_text(v, rr_width(v->font_text, r->rule) > tw ? v->font_small : v->font_text, r->rule, tx, ty, AB_WHITE, 0.9f, 0);
       ty += v->font_text->line_height + (int)(10 * s);
       rr_text(v, v->font_small, r->kind == ABEND_DUEL ? "Duell: beide zugleich, jeder mit einem Controller"
+            : r->group == ABEND_LEAGUE ? "Liegt dein Team am Boden, geht es von vorn los. Die Uhr läuft weiter"
+            : (e->twists & (1u << ABEND_ONCE)) ? "Du hast nur diesen einen Versuch"
             : "Die Uhr läuft immer weiter, auch wenn du stirbst", tx, ty, AB_GREY, 1.0f, 0);
       if (r->kind != ABEND_DUEL)
       {
@@ -674,8 +721,27 @@ static void ab_draw_card(const menu_retrorama_view_t *v, const ab_view_t *p)
          rr_text(v, v->font_small, b, tx, ty, AB_GOLD, 1.0f, 0);
       }
    }
-   /* whose turn it is */
    y += (int)(340 * s);
+   /* what is not as it should be, one or two */
+   if (e->twists)
+   {
+      int i, n = 0, all = 0, th = (int)(96 * s), ty;
+      for (i = 0; i < ABEND_TWISTS; i++)
+         all += (e->twists >> i) & 1;
+      y -= (int)(14 * s);
+      rr_quad(v, x, y, w, th, 0xC2347A, 0.95f);
+      for (i = 0; i < ABEND_TWISTS; i++)
+         if ((e->twists >> i) & 1)
+         {
+            int tx = x + (int)(40 * s) + n++ * (w / 2), tw = (all > 1 ? w / 2 : w) - (int)(60 * s);
+            ty     = y + (th - v->font_text->line_height - v->font_small->line_height) / 2;
+            rr_text(v, v->font_text, abend_twist_name(i), tx, ty, AB_WHITE, 1.0f, 0);
+            ab_fit(v, v->font_small, abend_twist_rule(i), b, sizeof(b), tw);
+            rr_text(v, v->font_small, b, tx, ty + v->font_text->line_height, 0xFFE3F0, 1.0f, 0);
+         }
+      y += th + (int)(14 * s);
+   }
+   /* whose turn it is */
    rr_quad(v, x, y, w, (int)(400 * s), 0x2A2148, 0.92f);
    if (!z)
    {
@@ -968,7 +1034,7 @@ bool menu_abend_draw(const menu_retrorama_view_t *v)
          rr_quad(v, 0, 0, W, H, 0x130F20, 1.0f);
    }
    rr_quad(v, 0, 0, W, (int)(92 * s), 0x231A3B, 1.0f);
-   rr_text(v, v->font_title, p.e.bosses ? "Best of Bosse" : "Spieleabend", (int)(40 * s), ((int)(92 * s) - v->font_title->line_height) / 2, AB_WHITE, 1.0f, 0);
+   rr_text(v, v->font_title, p.e.group ? ab_group_name[p.e.group] : "Spieleabend", (int)(40 * s), ((int)(92 * s) - v->font_title->line_height) / 2, AB_WHITE, 1.0f, 0);
    {
       bool last = p.e.num_rounds > 2 && p.e.at == p.e.num_rounds - 1;
       if (last)
