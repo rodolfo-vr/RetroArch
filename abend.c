@@ -1250,7 +1250,8 @@ static void ab_turn_end(bool reached, int winner)
       a->value   = ab.round.kind == ABEND_TIME && reached ? (int)ab_frames
                  : (ab.twists & (1u << ABEND_NOON)) ? 0 : ab_best; /* there is no halfway */
       abend_result(res, sizeof(res), &ab.round, a);
-      snprintf(msg, sizeof(msg), "%s: %s", reached ? "Geschafft" : "Zeit ist um", res);
+      snprintf(msg, sizeof(msg), "%s: %s", reached ? "Geschafft"
+            : ab_frames < ab.round.seconds * 60 ? "Ausgeschieden" : "Zeit ist um", res);
       if (ab.num_players == 1)
          a->got = ab_alone(a);
       if (ab_better(a->reached, a->value))
